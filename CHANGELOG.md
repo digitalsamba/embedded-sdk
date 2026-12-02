@@ -2,6 +2,9 @@
 
 Historical list of changes in releases
 
+## [v0.0.59] - 2026-12-02
+* Add the transcriptionFailed event ([#8ca85f1a](https://github.com/digitalsamba/embedded-sdk/commit/8ca85f1ae02fe940bf91a69aaca0014b88084fe4)).
+
 ## [v0.0.58] - 2026-10-05
 * Add addRecordingBookmark method ([#81c0b5c2](https://github.com/digitalsamba/embedded-sdk/commit/81c0b5c21947803e2d60b7285cacd7652a2f0d42)).
 
