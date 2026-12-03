@@ -93,6 +93,11 @@ class DigitalSambaEmbedded extends events_1.EventEmitter {
                 return;
             }
             if (message.type) {
+                // Mark the instance connected before any listener runs: partner listeners
+                // registered before the frame loads run ahead of the SDK's own `connected` listener.
+                if (message.type === 'connected') {
+                    this.connected = true;
+                }
                 if (vars_1.internalEvents[message.type]) {
                     this.handleInternalMessage(event.data);
                 }
