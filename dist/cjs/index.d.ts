@@ -18,6 +18,8 @@ export declare class DigitalSambaEmbedded extends EventEmitter implements Embedd
     queuedUICallbacks: QueuedUICallback[];
     queuedTileActions: QueuedTileAction[];
     private tileActionListeners;
+    private confirmationTimeout?;
+    private sentQueueLengths;
     constructor(options?: Partial<InitOptions>, instanceProperties?: Partial<InstanceProperties>, loadImmediately?: boolean);
     static createControl: (initOptions: Partial<InitOptions>, instanceProperties?: InstanceProperties) => DigitalSambaEmbedded;
     private mountFrame;
@@ -41,6 +43,7 @@ export declare class DigitalSambaEmbedded extends EventEmitter implements Embedd
     private emitFeatureSetUpdated;
     private setFrameSrc;
     private checkTarget;
+    private onConnected;
     private sendMessage;
     private logError;
     private applyFrameProperties;

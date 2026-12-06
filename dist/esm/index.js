@@ -27,6 +27,9 @@ export class DigitalSambaEmbedded extends EventEmitter {
         this.queuedUICallbacks = [];
         this.queuedTileActions = [];
         this.tileActionListeners = {};
+        // How many queued items the last `connect` message carried, so items queued
+        // after it can be sent once the frame confirms the connection.
+        this.sentQueueLengths = { eventListeners: 0, UICallbacks: 0, tileActions: 0 };
         this.mountFrame = (loadImmediately) => {
             const { url, frame, root } = this.initOptions;
             if (root) {
@@ -90,10 +93,10 @@ export class DigitalSambaEmbedded extends EventEmitter {
                 return;
             }
             if (message.type) {
-                // Mark the instance connected before any listener runs: partner listeners
-                // registered before the frame loads run ahead of the SDK's own `connected` listener.
+                // Handle the connection before any listener runs, so partner `connected` and `*`
+                // listeners already see a connected instance.
                 if (message.type === 'connected') {
-                    this.connected = true;
+                    this.onConnected();
                 }
                 if (internalEvents[message.type]) {
                     this.handleInternalMessage(event.data);
@@ -801,20 +804,45 @@ export class DigitalSambaEmbedded extends EventEmitter {
     }
     checkTarget() {
         return __awaiter(this, void 0, void 0, function* () {
-            const payload = Object.assign(Object.assign({}, this.roomSettings), { eventListeners: this.queuedEventListeners, UICallbacks: this.queuedUICallbacks, tileActions: this.queuedTileActions });
+            const payload = Object.assign(Object.assign({}, this.roomSettings), { eventListeners: [...this.queuedEventListeners], UICallbacks: [...this.queuedUICallbacks], tileActions: [...this.queuedTileActions] });
+            // The queues are kept until the frame confirms the connection, so a repeated
+            // `connect` (the frame loading again first) still carries everything.
+            this.sentQueueLengths = {
+                eventListeners: payload.eventListeners.length,
+                UICallbacks: payload.UICallbacks.length,
+                tileActions: payload.tileActions.length,
+            };
             this.sendMessage({ type: 'connect', data: payload });
-            const confirmationTimeout = window.setTimeout(() => {
+            clearTimeout(this.confirmationTimeout);
+            this.confirmationTimeout = window.setTimeout(() => {
                 this.logError(UNKNOWN_TARGET);
             }, CONNECT_TIMEOUT);
-            this.on('connected', () => {
-                this.connected = true;
-                this.queuedEventListeners = [];
-                this.queuedUICallbacks = [];
-                this.queuedTileActions = [];
-                this.setTemplateParams(this.templateParams);
-                clearTimeout(confirmationTimeout);
+        });
+    }
+    onConnected() {
+        this.connected = true;
+        clearTimeout(this.confirmationTimeout);
+        // Items queued after the `connect` message went out were not part of it
+        const eventListeners = this.queuedEventListeners.slice(this.sentQueueLengths.eventListeners);
+        const UICallbacks = this.queuedUICallbacks.slice(this.sentQueueLengths.UICallbacks);
+        const tileActions = this.queuedTileActions.slice(this.sentQueueLengths.tileActions);
+        this.queuedEventListeners = [];
+        this.queuedUICallbacks = [];
+        this.queuedTileActions = [];
+        this.sentQueueLengths = { eventListeners: 0, UICallbacks: 0, tileActions: 0 };
+        eventListeners.forEach(({ operation, event, target }) => {
+            this.sendMessage({ type: operation, data: { eventName: event, target } });
+        });
+        UICallbacks.forEach(({ operation, name }) => {
+            this.sendMessage({ type: operation, data: { name } });
+        });
+        tileActions.forEach(({ operation, name, properties }) => {
+            this.sendMessage({
+                type: operation,
+                data: operation === 'addTileAction' ? { name, properties } : { name },
             });
         });
+        this.setTemplateParams(this.templateParams);
     }
     sendMessage(message) {
         if (this.frame.contentWindow) {
