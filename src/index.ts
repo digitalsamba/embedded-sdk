@@ -80,6 +80,12 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
   private tileActionListeners: Record<string, AnyFn> = {};
 
+  private confirmationTimeout?: number;
+
+  // How many queued items the last `connect` message carried, so items queued
+  // after it can be sent once the frame confirms the connection.
+  private sentQueueLengths = { eventListeners: 0, UICallbacks: 0, tileActions: 0 };
+
   constructor(
     options: Partial<InitOptions> = {},
     instanceProperties: Partial<InstanceProperties> = {},
@@ -203,6 +209,12 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     }
 
     if (message.type) {
+      // Handle the connection before any listener runs, so partner `connected` and `*`
+      // listeners already see a connected instance.
+      if (message.type === 'connected') {
+        this.onConnected();
+      }
+
       if (internalEvents[message.type]) {
         this.handleInternalMessage(event.data);
       } else {
@@ -695,27 +707,57 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   private async checkTarget() {
     const payload: ConnectToFramePayload = {
       ...this.roomSettings,
-      eventListeners: this.queuedEventListeners,
-      UICallbacks: this.queuedUICallbacks,
-      tileActions: this.queuedTileActions,
+      eventListeners: [...this.queuedEventListeners],
+      UICallbacks: [...this.queuedUICallbacks],
+      tileActions: [...this.queuedTileActions],
+    };
+
+    // The queues are kept until the frame confirms the connection, so a repeated
+    // `connect` (the frame loading again first) still carries everything.
+    this.sentQueueLengths = {
+      eventListeners: payload.eventListeners.length,
+      UICallbacks: payload.UICallbacks.length,
+      tileActions: payload.tileActions.length,
     };
 
     this.sendMessage({ type: 'connect', data: payload });
 
-    const confirmationTimeout = window.setTimeout(() => {
+    clearTimeout(this.confirmationTimeout);
+    this.confirmationTimeout = window.setTimeout(() => {
       this.logError(UNKNOWN_TARGET);
     }, CONNECT_TIMEOUT);
+  }
 
-    this.on('connected', () => {
-      this.connected = true;
-      this.queuedEventListeners = [];
-      this.queuedUICallbacks = [];
-      this.queuedTileActions = [];
+  private onConnected() {
+    this.connected = true;
+    clearTimeout(this.confirmationTimeout);
 
-      this.setTemplateParams(this.templateParams);
+    // Items queued after the `connect` message went out were not part of it
+    const eventListeners = this.queuedEventListeners.slice(this.sentQueueLengths.eventListeners);
+    const UICallbacks = this.queuedUICallbacks.slice(this.sentQueueLengths.UICallbacks);
+    const tileActions = this.queuedTileActions.slice(this.sentQueueLengths.tileActions);
 
-      clearTimeout(confirmationTimeout);
+    this.queuedEventListeners = [];
+    this.queuedUICallbacks = [];
+    this.queuedTileActions = [];
+    this.sentQueueLengths = { eventListeners: 0, UICallbacks: 0, tileActions: 0 };
+
+    eventListeners.forEach(({ operation, event, target }) => {
+      this.sendMessage({ type: operation, data: { eventName: event, target } });
     });
+
+    UICallbacks.forEach(({ operation, name }) => {
+      this.sendMessage({ type: operation, data: { name } });
+    });
+
+    tileActions.forEach(({ operation, name, properties }) => {
+      this.sendMessage({
+        type: operation,
+        data: operation === 'addTileAction' ? { name, properties } : { name },
+      });
+    });
+
+    this.setTemplateParams(this.templateParams);
   }
 
   private sendMessage<G>(message: SendMessage<G>) {
