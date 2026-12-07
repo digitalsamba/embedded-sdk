@@ -126,7 +126,7 @@ export class DigitalSambaEmbedded extends EventEmitter {
             const customEventName = `frameEvent_${eventName}_${target}`;
             this.off(customEventName, listener);
             if (this.connected) {
-                if (!this.listenerCount(eventName)) {
+                if (!this.listenerCount(customEventName)) {
                     this.sendMessage({ type: 'disconnectEventListener', data: { eventName, target } });
                 }
             }
