@@ -254,7 +254,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     this.off(customEventName, listener);
 
     if (this.connected) {
-      if (!this.listenerCount(eventName)) {
+      if (!this.listenerCount(customEventName)) {
         this.sendMessage({ type: 'disconnectEventListener', data: { eventName, target } });
       }
     } else {
