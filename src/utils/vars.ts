@@ -1,6 +1,6 @@
 import type { Stored } from '../types';
 
-export const PACKAGE_VERSION = '0.0.59';
+export const PACKAGE_VERSION = '0.0.60';
 
 export const CONNECT_TIMEOUT = 10000;
 

@@ -2,6 +2,11 @@
 
 Historical list of changes in releases
 
+## [v0.0.60] - 2026-12-14
+* Fix commands and registrations dropped when sent from early `connected` listeners ([#e620c2e4](https://github.com/digitalsamba/embedded-sdk/commit/e620c2e42fa172d3e77af1e680a4562d0db52037)).
+* Send listeners, UI callbacks and tile actions registered while the room is connecting ([#ce1848d0](https://github.com/digitalsamba/embedded-sdk/commit/ce1848d07b3f08ef728de830a1dbe1ad0bf19423)).
+* Fix `removeFrameEventListener` disconnecting the event while other listeners remain ([#e31c2bd3](https://github.com/digitalsamba/embedded-sdk/commit/e31c2bd36ed3a748935a6a85462b7e9b175de078)).
+
 ## [v0.0.59] - 2026-12-02
 * Add the transcriptionFailed event ([#8ca85f1a](https://github.com/digitalsamba/embedded-sdk/commit/8ca85f1ae02fe940bf91a69aaca0014b88084fe4)).
 
