@@ -86,6 +86,14 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   // after it can be sent once the frame confirms the connection.
   private sentQueueLengths = { eventListeners: 0, UICallbacks: 0, tileActions: 0 };
 
+  // The queues above are emptied on the first connection, so a reloaded frame
+  // gets what is registered now from these.
+  private registeredEventListeners = new Map<string, QueuedEventListener>();
+
+  private registeredUICallbacks = new Map<UICallbackName, QueuedUICallback>();
+
+  private registeredTileActions = new Map<string, QueuedTileAction>();
+
   constructor(
     options: Partial<InitOptions> = {},
     instanceProperties: Partial<InstanceProperties> = {},
@@ -230,6 +238,12 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   ) => {
     const customEventName = `frameEvent_${eventName}_${target}`;
 
+    this.registeredEventListeners.set(customEventName, {
+      operation: 'connectEventListener',
+      event: eventName,
+      target,
+    });
+
     if (this.connected) {
       if (!this.listenerCount(customEventName)) {
         this.sendMessage({ type: 'connectEventListener', data: { eventName, target } });
@@ -253,6 +267,10 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     const customEventName = `frameEvent_${eventName}_${target}`;
     this.off(customEventName, listener);
 
+    if (!this.listenerCount(customEventName)) {
+      this.registeredEventListeners.delete(customEventName);
+    }
+
     if (this.connected) {
       if (!this.listenerCount(customEventName)) {
         this.sendMessage({ type: 'disconnectEventListener', data: { eventName, target } });
@@ -268,6 +286,8 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
   addUICallback = (name: UICallbackName, listener: (...args: any[]) => void) => {
     const customEventName = `UICallback_${name}`;
+
+    this.registeredUICallbacks.set(name, { operation: 'connectUICallback', name });
 
     if (this.connected) {
       if (!this.listenerCount(customEventName)) {
@@ -287,6 +307,10 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     const customEventName = `UICallback_${name}`;
     this.off(customEventName, listener);
 
+    if (!this.listenerCount(customEventName)) {
+      this.registeredUICallbacks.delete(name);
+    }
+
     if (this.connected) {
       if (!this.listenerCount(customEventName)) {
         this.sendMessage({ type: 'disconnectUICallback', data: { name } });
@@ -305,6 +329,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     }
 
     this.tileActionListeners[name] = listener;
+    this.registeredTileActions.set(name, { operation: 'addTileAction', name, properties });
 
     if (this.connected) {
       this.sendMessage({ type: 'addTileAction', data: { name, properties } });
@@ -325,6 +350,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     this.off(`tileAction_${name}`, this.tileActionListeners[name]);
 
     delete this.tileActionListeners[name];
+    this.registeredTileActions.delete(name);
 
     if (this.connected) {
       this.sendMessage({ type: 'removeTileAction', data: { name } });
@@ -705,11 +731,21 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   };
 
   private async checkTarget() {
+    // Already connected means the frame loaded again (a reload inside it, or another `load()`):
+    // the new page starts empty, so it gets everything registered, not the emptied queues.
+    const frameReloaded = this.connected;
+
     const payload: ConnectToFramePayload = {
       ...this.roomSettings,
-      eventListeners: [...this.queuedEventListeners],
-      UICallbacks: [...this.queuedUICallbacks],
-      tileActions: [...this.queuedTileActions],
+      eventListeners: frameReloaded
+        ? [...this.registeredEventListeners.values()]
+        : [...this.queuedEventListeners],
+      UICallbacks: frameReloaded
+        ? [...this.registeredUICallbacks.values()]
+        : [...this.queuedUICallbacks],
+      tileActions: frameReloaded
+        ? [...this.registeredTileActions.values()]
+        : [...this.queuedTileActions],
     };
 
     // The queues are kept until the frame confirms the connection, so a repeated
