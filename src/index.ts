@@ -275,7 +275,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       if (!this.listenerCount(customEventName)) {
         this.sendMessage({ type: 'disconnectEventListener', data: { eventName, target } });
       }
-    } else {
+    } else if (!this.listenerCount(customEventName)) {
       this.queuedEventListeners.push({
         operation: 'disconnectEventListener',
         event: eventName,
@@ -315,7 +315,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       if (!this.listenerCount(customEventName)) {
         this.sendMessage({ type: 'disconnectUICallback', data: { name } });
       }
-    } else {
+    } else if (!this.listenerCount(customEventName)) {
       this.queuedUICallbacks.push({
         operation: 'disconnectUICallback',
         name,
@@ -328,26 +328,30 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       this.removeTileAction(name);
     }
 
-    this.tileActionListeners[name] = listener;
-    this.registeredTileActions.set(name, {
+    // Only the fields the frame reads: anything else may be impossible to clone, which would
+    // make the whole `connect` message fail.
+    const { label, scope, icon } = properties ?? {};
+    const tileAction: QueuedTileAction = {
       operation: 'addTileAction',
       name,
-      properties: { ...properties },
-    });
+      properties: { label, scope, icon },
+    };
+
+    this.tileActionListeners[name] = (data) => listener(data);
 
     if (this.connected) {
-      this.sendMessage({ type: 'addTileAction', data: { name, properties } });
-    } else {
-      this.queuedTileActions.push({
-        operation: 'addTileAction',
-        name,
-        properties,
+      this.sendMessage({
+        type: 'addTileAction',
+        data: { name, properties: tileAction.properties },
       });
+    } else {
+      this.queuedTileActions.push(tileAction);
     }
 
-    this.on(`tileAction_${name}`, (data) => {
-      this.tileActionListeners[name](data);
-    });
+    // After sending, so an action the frame never got is not restored.
+    this.registeredTileActions.set(name, tileAction);
+
+    this.on(`tileAction_${name}`, this.tileActionListeners[name]);
   };
 
   removeTileAction = (name: string) => {
