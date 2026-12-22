@@ -160,6 +160,84 @@ test('should not restore a tile action that could not be sent to the frame', () 
   assert.deepStrictEqual(load().tiles, []);
 });
 
+const reportedMethods = (posted) =>
+  posted
+    .filter((message) => message.type === 'duplicateRegistration')
+    .map((message) => message.data.method);
+
+test('should report each duplicate registration method once after the frame connects', (t) => {
+  t.mock.method(console, 'warn', noop);
+  const { sdk, load, confirm, posted } = createRoom();
+
+  sdk.addUICallback('leaveSession', noop);
+  sdk.addUICallback('leaveSession', noop);
+  sdk.addUICallback('leaveSession', noop);
+  load();
+  confirm();
+  sdk.addTileAction('pin', { scope: 'tile' }, noop);
+  sdk.addTileAction('pin', { scope: 'tile' }, noop);
+  sdk.addFrameEventListener('click', 'document', noop);
+  sdk.addFrameEventListener('click', 'document', noop);
+
+  assert.deepStrictEqual(reportedMethods(posted), [
+    'addUICallback',
+    'addTileAction',
+    'addFrameEventListener',
+  ]);
+});
+
+test('should not report when every name is registered once', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  sdk.addUICallback('leaveSession', noop);
+  sdk.addTileAction('pin', { scope: 'tile' }, noop);
+  sdk.addFrameEventListener('click', 'document', noop);
+  load();
+  confirm();
+
+  assert.deepStrictEqual(reportedMethods(posted), []);
+});
+
+test('should report a duplicate once per page when it is registered in a frameLoaded listener', (t) => {
+  t.mock.method(console, 'warn', noop);
+  const { sdk, load, confirm, posted } = createRoom();
+
+  sdk.on('frameLoaded', () => sdk.addUICallback('leaveSession', noop));
+  load();
+  confirm();
+  load();
+  confirm();
+
+  assert.deepStrictEqual(reportedMethods(posted), ['addUICallback']);
+});
+
+test('should warn about every duplicated name once', (t) => {
+  const warn = t.mock.method(console, 'warn', noop);
+  const { sdk } = createRoom();
+
+  ['click', 'keydown', 'click', 'keydown', 'click', 'keydown'].forEach((name) =>
+    sdk.addFrameEventListener(name, 'document', noop)
+  );
+
+  assert.deepStrictEqual(
+    warn.mock.calls.map((call) => call.arguments[0].match(/\('(\w+)'\)/)[1]),
+    ['click', 'keydown']
+  );
+});
+
+test('should not report a tile action that is added again with other properties', (t) => {
+  const warn = t.mock.method(console, 'warn', noop);
+  const { sdk, load, confirm, posted } = createRoom();
+
+  load();
+  confirm();
+  sdk.addTileAction('pin', { scope: 'all', label: 'Pin' }, noop);
+  sdk.addTileAction('pin', { scope: 'all', label: 'Unpin' }, noop);
+
+  assert.deepStrictEqual(reportedMethods(posted), []);
+  assert.strictEqual(warn.mock.callCount(), 0);
+});
+
 test('should call only the latest tile action listener once per click', () => {
   const { sdk, load, confirm, click } = createRoom();
   const calls = [];

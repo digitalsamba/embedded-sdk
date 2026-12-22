@@ -109,6 +109,7 @@ export type SendMessageType =
   | 'startMobileScreenshare'
   | 'stopMobileScreenshare'
   | 'connect'
+  | 'duplicateRegistration'
   | 'setTemplateParams'
   | 'enableVideo'
   | 'enableAudio'
@@ -229,6 +230,8 @@ export const receiveMessagesTypes = [
 export type ReceiveMessageType = typeof receiveMessagesTypes[number];
 
 export type UICallbackName = 'leaveSession';
+
+export type RegistrationMethod = 'addFrameEventListener' | 'addUICallback' | 'addTileAction';
 
 export interface SendMessage<D> {
   type: SendMessageType;

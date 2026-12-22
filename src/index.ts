@@ -40,6 +40,7 @@ import {
   BroadcastOptions,
   SendMessageToCustomTileOptions,
   MobileScreenshareOptions,
+  RegistrationMethod,
 } from './types';
 
 import {
@@ -93,6 +94,13 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   private registeredUICallbacks = new Map<UICallbackName, QueuedUICallback>();
 
   private registeredTileActions = new Map<string, QueuedTileAction>();
+
+  private duplicateRegistrations = new Set<RegistrationMethod>();
+
+  private warnedDuplicates = new Set<string>();
+
+  // `connected` stays true during a reload, so this marks a loaded page that has not confirmed yet.
+  private awaitingConfirmation = false;
 
   constructor(
     options: Partial<InitOptions> = {},
@@ -256,6 +264,10 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       });
     }
 
+    if (this.listenerCount(customEventName)) {
+      this.reportDuplicateRegistration('addFrameEventListener', eventName);
+    }
+
     this.on(customEventName, listener);
   };
 
@@ -300,6 +312,10 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       });
     }
 
+    if (this.listenerCount(customEventName)) {
+      this.reportDuplicateRegistration('addUICallback', name);
+    }
+
     this.on(customEventName, listener);
   };
 
@@ -325,6 +341,11 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
   addTileAction = (name: string, properties: TileActionProperties, listener: AnyFn) => {
     if (this.tileActionListeners[name]) {
+      // Adding it again with other properties is how a tile action gets updated.
+      if (this.hasSameTileAction(name, properties)) {
+        this.reportDuplicateRegistration('addTileAction', name);
+      }
+
       this.removeTileAction(name);
     }
 
@@ -733,6 +754,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     this.allowedOrigin = allowedURL.origin;
 
     this.frame.onload = () => {
+      this.awaitingConfirmation = true;
       this._emit('frameLoaded', { type: 'frameLoaded' });
       this.checkTarget();
     };
@@ -774,6 +796,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
   private onConnected() {
     this.connected = true;
+    this.awaitingConfirmation = false;
     clearTimeout(this.confirmationTimeout);
 
     // Items queued after the `connect` message went out were not part of it
@@ -802,7 +825,45 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     });
 
     this.setTemplateParams(this.templateParams);
+
+    this.duplicateRegistrations.forEach(this.sendDuplicateRegistration);
   }
+
+  private hasSameTileAction(name: string, properties: TileActionProperties) {
+    const registered = this.registeredTileActions.get(name)?.properties;
+
+    return (['label', 'scope', 'icon'] as const).every(
+      (key) => registered?.[key] === properties?.[key]
+    );
+  }
+
+  private reportDuplicateRegistration(method: RegistrationMethod, name: string) {
+    const call = `${method}('${name}')`;
+
+    if (!this.warnedDuplicates.has(call)) {
+      this.warnedDuplicates.add(call);
+      // eslint-disable-next-line no-console
+      console.warn(
+        `${call} was called while '${name}' already has a listener. ` +
+          'If this is unintentional, register it only once.'
+      );
+    }
+
+    if (this.duplicateRegistrations.has(method)) {
+      return;
+    }
+
+    this.duplicateRegistrations.add(method);
+
+    // Until the frame confirms, onConnected is the one to send it.
+    if (!this.awaitingConfirmation) {
+      this.sendDuplicateRegistration(method);
+    }
+  }
+
+  private sendDuplicateRegistration = (method: RegistrationMethod) => {
+    this.sendMessage({ type: 'duplicateRegistration', data: { method } });
+  };
 
   private sendMessage<G>(message: SendMessage<G>) {
     if (this.frame.contentWindow) {
