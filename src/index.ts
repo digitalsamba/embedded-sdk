@@ -329,7 +329,11 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     }
 
     this.tileActionListeners[name] = listener;
-    this.registeredTileActions.set(name, { operation: 'addTileAction', name, properties });
+    this.registeredTileActions.set(name, {
+      operation: 'addTileAction',
+      name,
+      properties: { ...properties },
+    });
 
     if (this.connected) {
       this.sendMessage({ type: 'addTileAction', data: { name, properties } });

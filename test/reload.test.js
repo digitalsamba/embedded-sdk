@@ -32,6 +32,7 @@ const createRoom = () => {
 
   return {
     sdk,
+    posted,
     // loads the frame and returns what the SDK registers with the new page
     load: () => {
       posted.length = 0;
@@ -102,4 +103,23 @@ test('should restore an event that still has a listener when the frame reloads',
   sdk.removeFrameEventListener('click', 'document', removed);
 
   assert.deepStrictEqual(load().events, ['connectEventListener:click']);
+});
+
+test('should restore each tile action with the properties it was added with when the frame reloads', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+  const properties = { scope: 'tile', label: 'Pin' };
+
+  load();
+  confirm();
+  sdk.addTileAction('pin', properties, noop);
+  properties.label = 'Share';
+  sdk.addTileAction('share', properties, noop);
+  load();
+
+  const { tileActions } = posted.find((message) => message.type === 'connect').data;
+
+  assert.deepStrictEqual(
+    tileActions.map((item) => item.properties.label),
+    ['Pin', 'Share']
+  );
 });
