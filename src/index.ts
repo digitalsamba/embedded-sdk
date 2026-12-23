@@ -53,13 +53,15 @@ import {
   UNKNOWN_TARGET,
 } from './utils/errors';
 
+const TILE_ACTION_PROPERTIES = ['label', 'scope', 'icon'] as const;
+
 // Only the fields the frame reads, and only simple values: one that cannot be cloned
 // would make the whole `connect` message fail.
 const getSendableTileProperties = (properties: TileActionProperties) => {
   const { label, scope, icon } = properties ?? {};
   const sendable = { label, scope, icon };
 
-  (['label', 'scope', 'icon'] as const).forEach((key) => {
+  TILE_ACTION_PROPERTIES.forEach((key) => {
     const value: unknown = sendable[key];
 
     if (value !== null && ['object', 'function', 'symbol'].includes(typeof value)) {
@@ -109,7 +111,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   // gets what is registered now from these.
   private registeredEventListeners = new Map<string, QueuedEventListener>();
 
-  private registeredUICallbacks = new Map<UICallbackName, QueuedUICallback>();
+  private registeredUICallbacks = new Map<string, QueuedUICallback>();
 
   private registeredTileActions = new Map<string, QueuedTileAction>();
 
@@ -298,15 +300,15 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     this.off(customEventName, listener);
     this.takeRestoredListener(customEventName, listener);
 
-    if (!this.listenerCount(customEventName)) {
-      this.registeredEventListeners.delete(customEventName);
+    if (this.listenerCount(customEventName)) {
+      return;
     }
 
+    this.registeredEventListeners.delete(customEventName);
+
     if (this.connected) {
-      if (!this.listenerCount(customEventName)) {
-        this.sendMessage({ type: 'disconnectEventListener', data: { eventName, target } });
-      }
-    } else if (!this.listenerCount(customEventName)) {
+      this.sendMessage({ type: 'disconnectEventListener', data: { eventName, target } });
+    } else {
       this.queuedEventListeners.push({
         operation: 'disconnectEventListener',
         event: eventName,
@@ -318,7 +320,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   addUICallback = (name: UICallbackName, listener: (...args: any[]) => void) => {
     const customEventName = `UICallback_${name}`;
 
-    this.registeredUICallbacks.set(name, { operation: 'connectUICallback', name });
+    this.registeredUICallbacks.set(customEventName, { operation: 'connectUICallback', name });
 
     if (this.connected) {
       if (!this.listenerCount(customEventName)) {
@@ -339,15 +341,15 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     this.off(customEventName, listener);
     this.takeRestoredListener(customEventName, listener);
 
-    if (!this.listenerCount(customEventName)) {
-      this.registeredUICallbacks.delete(name);
+    if (this.listenerCount(customEventName)) {
+      return;
     }
 
+    this.registeredUICallbacks.delete(customEventName);
+
     if (this.connected) {
-      if (!this.listenerCount(customEventName)) {
-        this.sendMessage({ type: 'disconnectUICallback', data: { name } });
-      }
-    } else if (!this.listenerCount(customEventName)) {
+      this.sendMessage({ type: 'disconnectUICallback', data: { name } });
+    } else {
       this.queuedUICallbacks.push({
         operation: 'disconnectUICallback',
         name,
@@ -623,14 +625,17 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
         this.permissionManager.permissionsMap = permissionsMap;
 
-        this.emitUsersUpdated();
-        this.emitFeatureSetUpdated();
-        this.emitRoomStateUpdated();
+        // A partner handler that throws must not leave the restored lists behind.
+        try {
+          this.emitUsersUpdated();
+          this.emitFeatureSetUpdated();
+          this.emitRoomStateUpdated();
 
-        this._emit('roomJoined', { type: 'roomJoined' });
-
-        this.restoredListeners.clear();
-        this.restoredTileActions.clear();
+          this._emit('roomJoined', { type: 'roomJoined' });
+        } finally {
+          this.restoredListeners.clear();
+          this.restoredTileActions.clear();
+        }
         break;
       }
       case 'documentEvent': {
@@ -787,20 +792,19 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   private async checkTarget() {
     // Already connected means the frame loaded again (a reload inside it, or another `load()`):
     // the new page starts empty, so it gets everything registered, not the emptied queues.
-    const frameReloaded = this.connected;
+    const registrations = this.connected
+      ? {
+          eventListeners: this.getRestorable(this.registeredEventListeners),
+          UICallbacks: this.getRestorable(this.registeredUICallbacks),
+          tileActions: this.getRestorable(this.registeredTileActions, 'tileAction_'),
+        }
+      : {
+          eventListeners: [...this.queuedEventListeners],
+          UICallbacks: [...this.queuedUICallbacks],
+          tileActions: [...this.queuedTileActions],
+        };
 
-    const payload: ConnectToFramePayload = {
-      ...this.roomSettings,
-      eventListeners: frameReloaded
-        ? [...this.registeredEventListeners.values()]
-        : [...this.queuedEventListeners],
-      UICallbacks: frameReloaded
-        ? [...this.registeredUICallbacks.values()]
-        : [...this.queuedUICallbacks],
-      tileActions: frameReloaded
-        ? [...this.registeredTileActions.values()]
-        : [...this.queuedTileActions],
-    };
+    const payload: ConnectToFramePayload = { ...this.roomSettings, ...registrations };
 
     // The queues are kept until the frame confirms the connection, so a repeated
     // `connect` (the frame loading again first) still carries everything.
@@ -856,15 +860,20 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   private hasSameTileAction(name: string, properties: TileActionProperties) {
     const registered = this.registeredTileActions.get(name)?.properties;
 
-    return (['label', 'scope', 'icon'] as const).every(
-      (key) => registered?.[key] === properties?.[key]
-    );
+    return TILE_ACTION_PROPERTIES.every((key) => registered?.[key] === properties?.[key]);
+  }
+
+  // Partners can also drop listeners with `off` or `removeAllListeners`, which the maps do not see.
+  private getRestorable<T>(registered: Map<string, T>, eventPrefix = '') {
+    return [...registered]
+      .filter(([key]) => this.listenerCount(`${eventPrefix}${key}`))
+      .map(([, registration]) => registration);
   }
 
   private rememberRestored() {
     const eventNames = [
       ...this.registeredEventListeners.keys(),
-      ...[...this.registeredUICallbacks.keys()].map((name) => `UICallback_${name}`),
+      ...this.registeredUICallbacks.keys(),
     ];
 
     this.restoredListeners = new Map(

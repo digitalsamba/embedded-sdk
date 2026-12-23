@@ -432,3 +432,60 @@ test('should send each early tile action with the properties it was added with',
     ['Pin', 'Share']
   );
 });
+
+test('should not restore registrations whose listeners were all removed at once', () => {
+  const { sdk, load, confirm } = createRoom();
+
+  sdk.addUICallback('leaveSession', noop);
+  sdk.addFrameEventListener('click', 'document', noop);
+  sdk.addTileAction('pin', { scope: 'all', label: 'Pin' }, noop);
+  load();
+  confirm();
+  sdk.removeAllListeners();
+
+  assert.deepStrictEqual(load(), { events: [], callbacks: [], tiles: [] });
+});
+
+test('should not restore a callback that was added without a listener', () => {
+  const { sdk, load, confirm } = createRoom();
+
+  load();
+  confirm();
+  assert.throws(() => sdk.addUICallback('leaveSession', undefined));
+
+  assert.deepStrictEqual(load().callbacks, []);
+});
+
+['usersUpdated', 'roomJoined'].forEach((event) => {
+  test(`should keep a restored listener when a partner ${event} handler throws`, async () => {
+    const { sdk, load, confirm, join, leave } = createRoom();
+    const calls = [];
+    const onLeave = () => calls.push('leave');
+    const errors = [];
+    const handleMessage = sdk.handleInternalMessage;
+
+    // The runner fails a test on any unhandled rejection, also on this expected one.
+    sdk.handleInternalMessage = (message) =>
+      handleMessage(message).catch((error) => errors.push(error.message));
+
+    sdk.addUICallback('leaveSession', onLeave);
+    load();
+    confirm();
+    join();
+    sdk.on(event, () => {
+      throw new Error('partner error');
+    });
+    load();
+    confirm();
+    join();
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    sdk.addUICallback('leaveSession', onLeave);
+    sdk.removeUICallback('leaveSession', onLeave);
+    leave();
+
+    assert.deepStrictEqual(errors, ['partner error']);
+    assert.deepStrictEqual(calls, ['leave']);
+  });
+});
