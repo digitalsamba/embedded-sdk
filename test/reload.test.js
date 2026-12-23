@@ -489,6 +489,36 @@ test('should keep the event connected when one of two listeners is removed befor
   assert.strictEqual(callbacks.includes('disconnectUICallback:leaveSession'), false);
 });
 
+test('should still call the other listener when one of two is removed before connecting', () => {
+  const { sdk, load, confirm, join, leave, frameClick } = createRoom();
+  const calls = [];
+  const callbackA = () => calls.push('callback A');
+  const callbackB = () => calls.push('callback B');
+  const clickA = () => calls.push('click A');
+  const clickB = () => calls.push('click B');
+
+  sdk.addUICallback('leaveSession', callbackA);
+  sdk.addUICallback('leaveSession', callbackB);
+  sdk.removeUICallback('leaveSession', callbackA);
+  sdk.addFrameEventListener('click', 'document', clickA);
+  sdk.addFrameEventListener('click', 'document', clickB);
+  sdk.removeFrameEventListener('click', 'document', clickA);
+
+  const { events, callbacks } = load();
+  confirm();
+  join();
+
+  // The room applies the operations in order and only sends what is still connected.
+  if (callbacks.at(-1) === 'connectUICallback:leaveSession') {
+    leave();
+  }
+  if (events.at(-1) === 'connectEventListener:click') {
+    frameClick();
+  }
+
+  assert.deepStrictEqual(calls, ['callback B', 'click B']);
+});
+
 test('should disconnect the event when its last listener is removed before connecting', () => {
   const { sdk, load } = createRoom();
 
