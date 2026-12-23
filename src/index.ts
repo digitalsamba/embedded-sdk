@@ -115,9 +115,9 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
   private registeredTileActions = new Map<string, QueuedTileAction>();
 
-  // What the SDK restored after a reload and the partner has not registered again yet.
-  // Emptied after `roomJoined`: a listener added later is a new one, not a repeated setup.
-  private restoredListeners = new Map<string, AnyFn[]>();
+  // What the SDK restored after a reload, to report a registration repeated because of it.
+  // Emptied after `roomJoined`: a later repeat has another cause.
+  private restoredEvents = new Set<string>();
 
   private restoredTileActions = new Set<string>();
 
@@ -211,6 +211,12 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   };
 
   load = (instanceProperties: InstanceProperties = {}) => {
+    // Partners often register again right after this call, before the frame loads.
+    // Reported as `afterReload`.
+    if (this.connected) {
+      this.rememberRestored();
+    }
+
     this.reportErrors = instanceProperties.reportErrors || false;
 
     this.setFrameSrc();
@@ -298,13 +304,13 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   ) => {
     const customEventName = `frameEvent_${eventName}_${target}`;
     this.off(customEventName, listener);
-    this.takeRestoredListener(customEventName, listener);
 
     if (this.listenerCount(customEventName)) {
       return;
     }
 
     this.registeredEventListeners.delete(customEventName);
+    this.restoredEvents.delete(customEventName);
 
     if (this.connected) {
       this.sendMessage({ type: 'disconnectEventListener', data: { eventName, target } });
@@ -339,13 +345,13 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   removeUICallback = (name: UICallbackName, listener: AnyFn) => {
     const customEventName = `UICallback_${name}`;
     this.off(customEventName, listener);
-    this.takeRestoredListener(customEventName, listener);
 
     if (this.listenerCount(customEventName)) {
       return;
     }
 
     this.registeredUICallbacks.delete(customEventName);
+    this.restoredEvents.delete(customEventName);
 
     if (this.connected) {
       this.sendMessage({ type: 'disconnectUICallback', data: { name } });
@@ -625,17 +631,14 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
         this.permissionManager.permissionsMap = permissionsMap;
 
-        // A partner handler that throws must not leave the restored lists behind.
-        try {
-          this.emitUsersUpdated();
-          this.emitFeatureSetUpdated();
-          this.emitRoomStateUpdated();
+        this.emitUsersUpdated();
+        this.emitFeatureSetUpdated();
+        this.emitRoomStateUpdated();
 
-          this._emit('roomJoined', { type: 'roomJoined' });
-        } finally {
-          this.restoredListeners.clear();
-          this.restoredTileActions.clear();
-        }
+        this._emit('roomJoined', { type: 'roomJoined' });
+
+        this.restoredEvents.clear();
+        this.restoredTileActions.clear();
         break;
       }
       case 'documentEvent': {
@@ -871,47 +874,28 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   }
 
   private rememberRestored() {
-    const eventNames = [
+    this.restoredEvents = new Set([
       ...this.registeredEventListeners.keys(),
       ...this.registeredUICallbacks.keys(),
-    ];
-
-    this.restoredListeners = new Map(
-      eventNames.map((eventName) => [eventName, this.listeners(eventName) as AnyFn[]])
-    );
+    ]);
     this.restoredTileActions = new Set(this.registeredTileActions.keys());
   }
 
-  private takeRestoredListener(eventName: string, listener: AnyFn) {
-    const restored = this.restoredListeners.get(eventName) ?? [];
-    const index = restored.indexOf(listener);
-
-    if (index === -1) {
-      return false;
-    }
-
-    restored.splice(index, 1);
-
-    return true;
-  }
-
   private addRegisteredListener(method: RegistrationMethod, eventName: string, listener: AnyFn) {
-    const current = this.listeners(eventName);
+    const current = this.rawListeners(eventName);
     const sameListener = current.includes(listener);
-    const alreadyRestored = this.takeRestoredListener(eventName, listener) && sameListener;
 
     if (current.length) {
       this.reportRepeatedRegistration({
         method,
         sameListener,
-        afterReload: sameListener
-          ? alreadyRestored
-          : Boolean(this.restoredListeners.get(eventName)?.length),
+        afterReload: this.restoredEvents.has(eventName),
       });
     }
 
-    // Partners who register again on every load would otherwise get one more call per reload.
-    if (!alreadyRestored) {
+    // Like `addEventListener`: partners who register again on every load or join
+    // would otherwise get one more call each time.
+    if (!sameListener) {
       this.on(eventName, listener);
     }
   }

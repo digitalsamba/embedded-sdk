@@ -63,6 +63,16 @@ const createRoom = () => {
         origin: ORIGIN,
         data: { DSPayload: { type: 'UICallback', data: { name: 'leaveSession' } } },
       }),
+    frameClick: () =>
+      onMessage({
+        origin: ORIGIN,
+        data: {
+          DSPayload: {
+            type: 'documentEvent',
+            data: { eventName: 'click', target: 'document', payload: '{}' },
+          },
+        },
+      }),
     click: (name) =>
       onMessage({
         origin: ORIGIN,
@@ -278,30 +288,107 @@ test('should call a listener once when the frame loads twice before connecting',
   ]);
 });
 
-test('should keep a restored listener when another owner adds and removes it after joining', () => {
-  const { sdk, load, confirm, join, leave, posted } = createRoom();
+test('should call a listener once when it is added again right after another load call', () => {
+  const { sdk, load, confirm, join, leave } = createRoom();
   const calls = [];
   const onLeave = () => calls.push('leave');
 
-  sdk.addUICallback('leaveSession', onLeave);
-  load();
-  confirm();
-  join();
-  load();
-  confirm();
-  join();
-  sdk.addUICallback('leaveSession', onLeave);
-  leave();
-  sdk.removeUICallback('leaveSession', onLeave);
-  leave();
+  for (let visit = 1; visit <= 3; visit += 1) {
+    sdk.load();
+    sdk.addUICallback('leaveSession', onLeave);
+    load();
+    confirm();
+    join();
+    leave();
 
-  assert.deepStrictEqual(calls, ['leave', 'leave', 'leave']);
+    assert.strictEqual(calls.length, visit);
+  }
+});
+
+test('should remove a listener with one call, however many times it was added', () => {
+  const { sdk, load, confirm, join, leave, frameClick, posted } = createRoom();
+  const calls = [];
+  const onLeave = () => calls.push('leave');
+  const onClick = () => calls.push('click');
+  const register = () => {
+    sdk.addUICallback('leaveSession', onLeave);
+    sdk.addFrameEventListener('click', 'document', onClick);
+  };
+
+  register();
+  register();
+  load();
+  confirm();
+  join();
+  register();
+  sdk.removeUICallback('leaveSession', onLeave);
+  sdk.removeFrameEventListener('click', 'document', onClick);
+  leave();
+  frameClick();
+
+  assert.deepStrictEqual(calls, []);
+  assert.deepStrictEqual(
+    posted.slice(-2).map((message) => message.type),
+    ['disconnectUICallback', 'disconnectEventListener']
+  );
+});
+
+test('should not report a repeat as one after a reload once the room is joined', () => {
+  const { sdk, load, confirm, join, posted } = createRoom();
+
+  sdk.addUICallback('leaveSession', noop);
+  load();
+  confirm();
+  join();
+  load();
+  confirm();
+  join();
+  sdk.addUICallback('leaveSession', noop);
+
   assert.deepStrictEqual(reports(posted), [
     { method: 'addUICallback', sameListener: true, afterReload: false },
   ]);
 });
 
-test('should keep calling every listener of one event, also after a reload', () => {
+test('should report a repeat after another load call as one after a reload', () => {
+  const { sdk, load, confirm, join, posted } = createRoom();
+
+  sdk.addUICallback('leaveSession', noop);
+  load();
+  confirm();
+  join();
+  sdk.load();
+  sdk.addUICallback('leaveSession', noop);
+
+  assert.deepStrictEqual(reports(posted), [
+    { method: 'addUICallback', sameListener: true, afterReload: true },
+  ]);
+});
+
+test('should call a listener once when it is added on every join without a reload', () => {
+  const { sdk, load, confirm, join, leave, frameClick } = createRoom();
+  const calls = [];
+  const onLeave = () => calls.push('leave');
+  const onClick = () => calls.push('click');
+
+  sdk.on('roomJoined', () => {
+    sdk.addUICallback('leaveSession', onLeave);
+    sdk.addFrameEventListener('click', 'document', onClick);
+  });
+  load();
+  confirm();
+
+  for (let room = 0; room < 3; room += 1) {
+    calls.length = 0;
+    join();
+    leave();
+    frameClick();
+
+    assert.deepStrictEqual(calls, ['leave', 'click']);
+  }
+});
+
+test('should call every different listener of one event once, also after a reload', () => {
   const { sdk, load, confirm, leave } = createRoom();
   const calls = [];
   const shared = () => calls.push('shared');
@@ -316,7 +403,7 @@ test('should keep calling every listener of one event, also after a reload', () 
   confirm();
   leave();
 
-  assert.deepStrictEqual(calls, ['shared', 'shared', 'other', 'shared', 'shared', 'other']);
+  assert.deepStrictEqual(calls, ['shared', 'other', 'shared', 'other']);
 });
 
 test('should add a listener again after it was removed following a reload', () => {
@@ -454,38 +541,4 @@ test('should not restore a callback that was added without a listener', () => {
   assert.throws(() => sdk.addUICallback('leaveSession', undefined));
 
   assert.deepStrictEqual(load().callbacks, []);
-});
-
-['usersUpdated', 'roomJoined'].forEach((event) => {
-  test(`should keep a restored listener when a partner ${event} handler throws`, async () => {
-    const { sdk, load, confirm, join, leave } = createRoom();
-    const calls = [];
-    const onLeave = () => calls.push('leave');
-    const errors = [];
-    const handleMessage = sdk.handleInternalMessage;
-
-    // The runner fails a test on any unhandled rejection, also on this expected one.
-    sdk.handleInternalMessage = (message) =>
-      handleMessage(message).catch((error) => errors.push(error.message));
-
-    sdk.addUICallback('leaveSession', onLeave);
-    load();
-    confirm();
-    join();
-    sdk.on(event, () => {
-      throw new Error('partner error');
-    });
-    load();
-    confirm();
-    join();
-    await new Promise((resolve) => {
-      setImmediate(resolve);
-    });
-    sdk.addUICallback('leaveSession', onLeave);
-    sdk.removeUICallback('leaveSession', onLeave);
-    leave();
-
-    assert.deepStrictEqual(errors, ['partner error']);
-    assert.deepStrictEqual(calls, ['leave']);
-  });
 });
