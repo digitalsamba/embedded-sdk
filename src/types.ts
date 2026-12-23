@@ -109,7 +109,7 @@ export type SendMessageType =
   | 'startMobileScreenshare'
   | 'stopMobileScreenshare'
   | 'connect'
-  | 'duplicateRegistration'
+  | 'repeatedRegistration'
   | 'setTemplateParams'
   | 'enableVideo'
   | 'enableAudio'
@@ -232,6 +232,14 @@ export type ReceiveMessageType = typeof receiveMessagesTypes[number];
 export type UICallbackName = 'leaveSession';
 
 export type RegistrationMethod = 'addFrameEventListener' | 'addUICallback' | 'addTileAction';
+
+export interface RepeatedRegistration {
+  method: RegistrationMethod;
+  // Not set for tile actions: a new listener always replaces the old one.
+  sameListener?: boolean;
+  // The SDK had already restored the earlier registration after a reload.
+  afterReload: boolean;
+}
 
 export interface SendMessage<D> {
   type: SendMessageType;

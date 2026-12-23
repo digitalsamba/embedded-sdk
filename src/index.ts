@@ -41,6 +41,7 @@ import {
   SendMessageToCustomTileOptions,
   MobileScreenshareOptions,
   RegistrationMethod,
+  RepeatedRegistration,
 } from './types';
 
 import {
@@ -51,6 +52,23 @@ import {
   RichError,
   UNKNOWN_TARGET,
 } from './utils/errors';
+
+// Only the fields the frame reads, and only simple values: one that cannot be cloned
+// would make the whole `connect` message fail.
+const getSendableTileProperties = (properties: TileActionProperties) => {
+  const { label, scope, icon } = properties ?? {};
+  const sendable = { label, scope, icon };
+
+  (['label', 'scope', 'icon'] as const).forEach((key) => {
+    const value: unknown = sendable[key];
+
+    if (value !== null && ['object', 'function', 'symbol'].includes(typeof value)) {
+      delete sendable[key];
+    }
+  });
+
+  return sendable;
+};
 
 export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstance {
   initOptions: Partial<InitOptions>;
@@ -95,9 +113,13 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
   private registeredTileActions = new Map<string, QueuedTileAction>();
 
-  private duplicateRegistrations = new Set<RegistrationMethod>();
+  // What the SDK restored after a reload and the partner has not registered again yet.
+  // Emptied after `roomJoined`: a listener added later is a new one, not a repeated setup.
+  private restoredListeners = new Map<string, AnyFn[]>();
 
-  private warnedDuplicates = new Set<string>();
+  private restoredTileActions = new Set<string>();
+
+  private repeatedRegistrations = new Map<string, RepeatedRegistration>();
 
   // `connected` stays true during a reload, so this marks a loaded page that has not confirmed yet.
   private awaitingConfirmation = false;
@@ -264,11 +286,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       });
     }
 
-    if (this.listenerCount(customEventName)) {
-      this.reportDuplicateRegistration('addFrameEventListener', eventName);
-    }
-
-    this.on(customEventName, listener);
+    this.addRegisteredListener('addFrameEventListener', customEventName, listener);
   };
 
   removeFrameEventListener = (
@@ -278,6 +296,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   ) => {
     const customEventName = `frameEvent_${eventName}_${target}`;
     this.off(customEventName, listener);
+    this.takeRestoredListener(customEventName, listener);
 
     if (!this.listenerCount(customEventName)) {
       this.registeredEventListeners.delete(customEventName);
@@ -312,16 +331,13 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       });
     }
 
-    if (this.listenerCount(customEventName)) {
-      this.reportDuplicateRegistration('addUICallback', name);
-    }
-
-    this.on(customEventName, listener);
+    this.addRegisteredListener('addUICallback', customEventName, listener);
   };
 
   removeUICallback = (name: UICallbackName, listener: AnyFn) => {
     const customEventName = `UICallback_${name}`;
     this.off(customEventName, listener);
+    this.takeRestoredListener(customEventName, listener);
 
     if (!this.listenerCount(customEventName)) {
       this.registeredUICallbacks.delete(name);
@@ -343,19 +359,19 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     if (this.tileActionListeners[name]) {
       // Adding it again with other properties is how a tile action gets updated.
       if (this.hasSameTileAction(name, properties)) {
-        this.reportDuplicateRegistration('addTileAction', name);
+        this.reportRepeatedRegistration({
+          method: 'addTileAction',
+          afterReload: this.restoredTileActions.has(name),
+        });
       }
 
       this.removeTileAction(name);
     }
 
-    // Only the fields the frame reads: anything else may be impossible to clone, which would
-    // make the whole `connect` message fail.
-    const { label, scope, icon } = properties ?? {};
     const tileAction: QueuedTileAction = {
       operation: 'addTileAction',
       name,
-      properties: { label, scope, icon },
+      properties: getSendableTileProperties(properties),
     };
 
     this.tileActionListeners[name] = (data) => listener(data);
@@ -369,7 +385,6 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       this.queuedTileActions.push(tileAction);
     }
 
-    // After sending, so an action the frame never got is not restored.
     this.registeredTileActions.set(name, tileAction);
 
     this.on(`tileAction_${name}`, this.tileActionListeners[name]);
@@ -380,6 +395,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
     delete this.tileActionListeners[name];
     this.registeredTileActions.delete(name);
+    this.restoredTileActions.delete(name);
 
     if (this.connected) {
       this.sendMessage({ type: 'removeTileAction', data: { name } });
@@ -612,6 +628,9 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
         this.emitRoomStateUpdated();
 
         this._emit('roomJoined', { type: 'roomJoined' });
+
+        this.restoredListeners.clear();
+        this.restoredTileActions.clear();
         break;
       }
       case 'documentEvent': {
@@ -754,7 +773,12 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     this.allowedOrigin = allowedURL.origin;
 
     this.frame.onload = () => {
+      if (this.connected || this.awaitingConfirmation) {
+        this.rememberRestored();
+      }
+
       this.awaitingConfirmation = true;
+
       this._emit('frameLoaded', { type: 'frameLoaded' });
       this.checkTarget();
     };
@@ -826,7 +850,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
     this.setTemplateParams(this.templateParams);
 
-    this.duplicateRegistrations.forEach(this.sendDuplicateRegistration);
+    this.repeatedRegistrations.forEach(this.sendRepeatedRegistration);
   }
 
   private hasSameTileAction(name: string, properties: TileActionProperties) {
@@ -837,32 +861,69 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     );
   }
 
-  private reportDuplicateRegistration(method: RegistrationMethod, name: string) {
-    const call = `${method}('${name}')`;
+  private rememberRestored() {
+    const eventNames = [
+      ...this.registeredEventListeners.keys(),
+      ...[...this.registeredUICallbacks.keys()].map((name) => `UICallback_${name}`),
+    ];
 
-    if (!this.warnedDuplicates.has(call)) {
-      this.warnedDuplicates.add(call);
-      // eslint-disable-next-line no-console
-      console.warn(
-        `${call} was called while '${name}' already has a listener. ` +
-          'If this is unintentional, register it only once.'
-      );
+    this.restoredListeners = new Map(
+      eventNames.map((eventName) => [eventName, this.listeners(eventName) as AnyFn[]])
+    );
+    this.restoredTileActions = new Set(this.registeredTileActions.keys());
+  }
+
+  private takeRestoredListener(eventName: string, listener: AnyFn) {
+    const restored = this.restoredListeners.get(eventName) ?? [];
+    const index = restored.indexOf(listener);
+
+    if (index === -1) {
+      return false;
     }
 
-    if (this.duplicateRegistrations.has(method)) {
-      return;
+    restored.splice(index, 1);
+
+    return true;
+  }
+
+  private addRegisteredListener(method: RegistrationMethod, eventName: string, listener: AnyFn) {
+    const current = this.listeners(eventName);
+    const sameListener = current.includes(listener);
+    const alreadyRestored = this.takeRestoredListener(eventName, listener) && sameListener;
+
+    if (current.length) {
+      this.reportRepeatedRegistration({
+        method,
+        sameListener,
+        afterReload: sameListener
+          ? alreadyRestored
+          : Boolean(this.restoredListeners.get(eventName)?.length),
+      });
     }
 
-    this.duplicateRegistrations.add(method);
-
-    // Until the frame confirms, onConnected is the one to send it.
-    if (!this.awaitingConfirmation) {
-      this.sendDuplicateRegistration(method);
+    // Partners who register again on every load would otherwise get one more call per reload.
+    if (!alreadyRestored) {
+      this.on(eventName, listener);
     }
   }
 
-  private sendDuplicateRegistration = (method: RegistrationMethod) => {
-    this.sendMessage({ type: 'duplicateRegistration', data: { method } });
+  private reportRepeatedRegistration(registration: RepeatedRegistration) {
+    const key = JSON.stringify(registration);
+
+    if (this.repeatedRegistrations.has(key)) {
+      return;
+    }
+
+    this.repeatedRegistrations.set(key, registration);
+
+    // Until the frame confirms, onConnected is the one to send it.
+    if (!this.awaitingConfirmation) {
+      this.sendRepeatedRegistration(registration);
+    }
+  }
+
+  private sendRepeatedRegistration = (registration: RepeatedRegistration) => {
+    this.sendMessage({ type: 'repeatedRegistration', data: registration });
   };
 
   private sendMessage<G>(message: SendMessage<G>) {

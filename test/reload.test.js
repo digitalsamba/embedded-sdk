@@ -48,6 +48,21 @@ const createRoom = () => {
       };
     },
     confirm: () => onMessage({ origin: ORIGIN, data: { DSPayload: { type: 'connected' } } }),
+    join: () =>
+      onMessage({
+        origin: ORIGIN,
+        data: {
+          DSPayload: {
+            type: 'roomJoined',
+            data: { users: {}, roomState: { media: {} }, permissionsMap: {}, features: {} },
+          },
+        },
+      }),
+    leave: () =>
+      onMessage({
+        origin: ORIGIN,
+        data: { DSPayload: { type: 'UICallback', data: { name: 'leaveSession' } } },
+      }),
     click: (name) =>
       onMessage({
         origin: ORIGIN,
@@ -147,43 +162,178 @@ test('should connect and restore a tile action whose extra properties cannot be 
   ]);
 });
 
-test('should not restore a tile action that could not be sent to the frame', () => {
+test('should connect and restore a tile action whose label or icon cannot be cloned', () => {
   const { sdk, load, confirm, posted } = createRoom();
-
-  load();
-  confirm();
+  const element = { $$typeof: Symbol('react.element') };
   posted.push = (message) => Array.prototype.push.call(posted, structuredClone(message));
 
-  assert.throws(() => sdk.addTileAction('pin', { scope: 'all', icon: noop }, noop), {
-    name: 'DataCloneError',
-  });
-  assert.deepStrictEqual(load().tiles, []);
+  sdk.addTileAction('before-load', { scope: 'all', label: element }, noop);
+  load();
+  sdk.addTileAction('before-connected', { scope: 'all', label: 'Pin', icon: noop }, noop);
+  confirm();
+  sdk.addTileAction('after-connected', { scope: 'all', label: Symbol('pin') }, noop);
+  load();
+
+  const { tileActions } = posted.find((message) => message.type === 'connect').data;
+
+  assert.deepStrictEqual(
+    tileActions.map((item) => [item.name, item.properties]),
+    [
+      ['before-load', { scope: 'all', icon: undefined }],
+      ['before-connected', { scope: 'all', label: 'Pin' }],
+      ['after-connected', { scope: 'all', icon: undefined }],
+    ]
+  );
 });
 
-const reportedMethods = (posted) =>
-  posted
-    .filter((message) => message.type === 'duplicateRegistration')
-    .map((message) => message.data.method);
+test('should send simple tile action values unchanged', () => {
+  const { sdk, load, posted } = createRoom();
 
-test('should report each duplicate registration method once after the frame connects', (t) => {
-  t.mock.method(console, 'warn', noop);
+  sdk.addTileAction('pin', { scope: 'all', label: 5, icon: null }, noop);
+  load();
+
+  const { tileActions } = posted.find((message) => message.type === 'connect').data;
+
+  assert.deepStrictEqual(tileActions[0].properties, { scope: 'all', label: 5, icon: null });
+});
+
+const reports = (posted) =>
+  posted
+    .filter((message) => message.type === 'repeatedRegistration')
+    .map((message) => message.data);
+
+test('should report different listeners on one event apart from the same listener added twice', () => {
   const { sdk, load, confirm, posted } = createRoom();
 
   sdk.addUICallback('leaveSession', noop);
-  sdk.addUICallback('leaveSession', noop);
-  sdk.addUICallback('leaveSession', noop);
+  sdk.addUICallback('leaveSession', () => {});
+  sdk.addUICallback('leaveSession', () => {});
   load();
   confirm();
-  sdk.addTileAction('pin', { scope: 'tile' }, noop);
-  sdk.addTileAction('pin', { scope: 'tile' }, noop);
   sdk.addFrameEventListener('click', 'document', noop);
   sdk.addFrameEventListener('click', 'document', noop);
+  sdk.addTileAction('pin', { scope: 'tile' }, noop);
+  sdk.addTileAction('pin', { scope: 'tile' }, noop);
 
-  assert.deepStrictEqual(reportedMethods(posted), [
-    'addUICallback',
-    'addTileAction',
-    'addFrameEventListener',
+  assert.deepStrictEqual(reports(posted), [
+    { method: 'addUICallback', sameListener: false, afterReload: false },
+    { method: 'addFrameEventListener', sameListener: true, afterReload: false },
+    { method: 'addTileAction', afterReload: false },
   ]);
+});
+
+test('should report what is registered again after a reload', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  sdk.on('connected', () => {
+    sdk.addUICallback('leaveSession', noop);
+    sdk.addFrameEventListener('click', 'document', () => {});
+    sdk.addTileAction('pin', { scope: 'tile' }, noop);
+  });
+  load();
+  confirm();
+  assert.deepStrictEqual(reports(posted), []);
+  load();
+  confirm();
+
+  assert.deepStrictEqual(reports(posted), [
+    { method: 'addUICallback', sameListener: true, afterReload: true },
+    { method: 'addFrameEventListener', sameListener: false, afterReload: true },
+    { method: 'addTileAction', afterReload: true },
+  ]);
+});
+
+['frameLoaded', 'connected', 'roomJoined'].forEach((event) => {
+  test(`should call a listener once per event when it is registered on every ${event}`, () => {
+    const { sdk, load, confirm, join, leave } = createRoom();
+    const calls = [];
+    const onLeave = () => calls.push('leave');
+
+    sdk.on(event, () => sdk.addUICallback('leaveSession', onLeave));
+    for (let page = 0; page < 3; page += 1) {
+      load();
+      confirm();
+      join();
+    }
+    leave();
+
+    assert.deepStrictEqual(calls, ['leave']);
+  });
+});
+
+test('should call a listener once when the frame loads twice before connecting', () => {
+  const { sdk, load, confirm, leave, posted } = createRoom();
+  const calls = [];
+  const onLeave = () => calls.push('leave');
+
+  sdk.on('frameLoaded', () => sdk.addUICallback('leaveSession', onLeave));
+  load();
+  load();
+  confirm();
+  leave();
+
+  assert.deepStrictEqual(calls, ['leave']);
+  assert.deepStrictEqual(reports(posted), [
+    { method: 'addUICallback', sameListener: true, afterReload: true },
+  ]);
+});
+
+test('should keep a restored listener when another owner adds and removes it after joining', () => {
+  const { sdk, load, confirm, join, leave, posted } = createRoom();
+  const calls = [];
+  const onLeave = () => calls.push('leave');
+
+  sdk.addUICallback('leaveSession', onLeave);
+  load();
+  confirm();
+  join();
+  load();
+  confirm();
+  join();
+  sdk.addUICallback('leaveSession', onLeave);
+  leave();
+  sdk.removeUICallback('leaveSession', onLeave);
+  leave();
+
+  assert.deepStrictEqual(calls, ['leave', 'leave', 'leave']);
+  assert.deepStrictEqual(reports(posted), [
+    { method: 'addUICallback', sameListener: true, afterReload: false },
+  ]);
+});
+
+test('should keep calling every listener of one event, also after a reload', () => {
+  const { sdk, load, confirm, leave } = createRoom();
+  const calls = [];
+  const shared = () => calls.push('shared');
+
+  sdk.addUICallback('leaveSession', shared);
+  sdk.addUICallback('leaveSession', shared);
+  sdk.addUICallback('leaveSession', () => calls.push('other'));
+  load();
+  confirm();
+  leave();
+  load();
+  confirm();
+  leave();
+
+  assert.deepStrictEqual(calls, ['shared', 'shared', 'other', 'shared', 'shared', 'other']);
+});
+
+test('should add a listener again after it was removed following a reload', () => {
+  const { sdk, load, confirm, leave } = createRoom();
+  const calls = [];
+  const onLeave = () => calls.push('leave');
+
+  sdk.addUICallback('leaveSession', onLeave);
+  load();
+  confirm();
+  load();
+  confirm();
+  sdk.removeUICallback('leaveSession', onLeave);
+  sdk.addUICallback('leaveSession', onLeave);
+  leave();
+
+  assert.deepStrictEqual(calls, ['leave']);
 });
 
 test('should not report when every name is registered once', () => {
@@ -195,38 +345,10 @@ test('should not report when every name is registered once', () => {
   load();
   confirm();
 
-  assert.deepStrictEqual(reportedMethods(posted), []);
+  assert.deepStrictEqual(reports(posted), []);
 });
 
-test('should report a duplicate once per page when it is registered in a frameLoaded listener', (t) => {
-  t.mock.method(console, 'warn', noop);
-  const { sdk, load, confirm, posted } = createRoom();
-
-  sdk.on('frameLoaded', () => sdk.addUICallback('leaveSession', noop));
-  load();
-  confirm();
-  load();
-  confirm();
-
-  assert.deepStrictEqual(reportedMethods(posted), ['addUICallback']);
-});
-
-test('should warn about every duplicated name once', (t) => {
-  const warn = t.mock.method(console, 'warn', noop);
-  const { sdk } = createRoom();
-
-  ['click', 'keydown', 'click', 'keydown', 'click', 'keydown'].forEach((name) =>
-    sdk.addFrameEventListener(name, 'document', noop)
-  );
-
-  assert.deepStrictEqual(
-    warn.mock.calls.map((call) => call.arguments[0].match(/\('(\w+)'\)/)[1]),
-    ['click', 'keydown']
-  );
-});
-
-test('should not report a tile action that is added again with other properties', (t) => {
-  const warn = t.mock.method(console, 'warn', noop);
+test('should not report a tile action that is added again with other properties', () => {
   const { sdk, load, confirm, posted } = createRoom();
 
   load();
@@ -234,8 +356,7 @@ test('should not report a tile action that is added again with other properties'
   sdk.addTileAction('pin', { scope: 'all', label: 'Pin' }, noop);
   sdk.addTileAction('pin', { scope: 'all', label: 'Unpin' }, noop);
 
-  assert.deepStrictEqual(reportedMethods(posted), []);
-  assert.strictEqual(warn.mock.callCount(), 0);
+  assert.deepStrictEqual(reports(posted), []);
 });
 
 test('should call only the latest tile action listener once per click', () => {
