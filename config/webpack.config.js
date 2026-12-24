@@ -46,6 +46,10 @@ module.exports = {
     new LicenseWebpackPlugin({
       outputFilename: '../THIRD-PARTY-NOTICES.txt',
       perChunkOutput: false,
+      // webpack adds its own runtime code to the bundle.
+      additionalModules: [
+        { name: 'webpack', directory: path.dirname(require.resolve('webpack/package.json')) },
+      ],
       renderLicenses: renderNotices,
       handleMissingLicenseType: (name) => {
         throw new Error(`No licence type found for ${name}`);
