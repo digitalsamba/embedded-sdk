@@ -572,3 +572,110 @@ test('should not restore a callback that was added without a listener', () => {
 
   assert.deepStrictEqual(load().callbacks, []);
 });
+
+test('should disconnect the event when another function is removed before connecting', () => {
+  const { sdk, load, confirm } = createRoom();
+
+  sdk.addUICallback('leaveSession', () => {});
+  sdk.removeUICallback('leaveSession', () => {});
+  sdk.addFrameEventListener('click', 'document', () => {});
+  sdk.removeFrameEventListener('click', 'document', () => {});
+
+  const { events, callbacks } = load();
+
+  assert.strictEqual(events.at(-1), 'disconnectEventListener:click');
+  assert.strictEqual(callbacks.at(-1), 'disconnectUICallback:leaveSession');
+
+  confirm();
+
+  assert.deepStrictEqual(load(), { events: [], callbacks: [], tiles: [] });
+});
+
+test('should keep the event connected when another function is removed after connecting', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  load();
+  confirm();
+  sdk.addUICallback('leaveSession', noop);
+  sdk.removeUICallback('leaveSession', () => {});
+
+  assert.strictEqual(
+    posted.some((message) => message.type === 'disconnectUICallback'),
+    false
+  );
+  assert.deepStrictEqual(load().callbacks, ['connectUICallback:leaveSession']);
+});
+
+test('should ignore removing a tile action that is not registered', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  sdk.removeTileAction('kick');
+  assert.deepStrictEqual(load().tiles, []);
+  confirm();
+  sdk.addTileAction('kick', { scope: 'remote', label: 'Kick' }, noop);
+  sdk.removeTileAction('kick');
+  sdk.removeTileAction('kick');
+
+  assert.strictEqual(posted.filter((message) => message.type === 'removeTileAction').length, 1);
+});
+
+test('should add and remove listeners when the events polyfill has no rawListeners', () => {
+  const { prototype } = require('events');
+  const { rawListeners } = prototype;
+  delete prototype.rawListeners;
+
+  try {
+    const { sdk, load, confirm, leave, frameClick } = createRoom();
+    const calls = [];
+    const onLeave = () => calls.push('leave');
+    const onClick = () => calls.push('click');
+
+    sdk.addUICallback('leaveSession', onLeave);
+    sdk.addUICallback('leaveSession', onLeave);
+    sdk.addFrameEventListener('click', 'document', onClick);
+    load();
+    confirm();
+    leave();
+    frameClick();
+    sdk.removeUICallback('leaveSession', onLeave);
+    sdk.removeFrameEventListener('click', 'document', onClick);
+    leave();
+    frameClick();
+
+    assert.deepStrictEqual(calls, ['leave', 'click']);
+  } finally {
+    prototype.rawListeners = rawListeners;
+  }
+});
+
+test('should call only the new listener when another function was removed before connecting', () => {
+  const { sdk, posted, load, confirm, leave, frameClick } = createRoom();
+  const calls = [];
+
+  sdk.addUICallback('leaveSession', () => calls.push('old callback'));
+  sdk.removeUICallback('leaveSession', () => calls.push('old callback'));
+  sdk.addFrameEventListener('click', 'document', () => calls.push('old listener'));
+  sdk.removeFrameEventListener('click', 'document', () => calls.push('old listener'));
+  load();
+  confirm();
+  posted.length = 0;
+
+  sdk.addUICallback('leaveSession', () => calls.push('new callback'));
+  sdk.addFrameEventListener('click', 'document', () => calls.push('new listener'));
+
+  assert.deepStrictEqual(
+    posted.map((message) => message.type),
+    ['connectUICallback', 'connectEventListener']
+  );
+
+  leave();
+  frameClick();
+  assert.deepStrictEqual(calls, ['new callback', 'new listener']);
+
+  load();
+  confirm();
+  calls.length = 0;
+  leave();
+  frameClick();
+  assert.deepStrictEqual(calls, ['new callback', 'new listener']);
+});

@@ -276,6 +276,10 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   ) => {
     const customEventName = `frameEvent_${eventName}_${target}`;
 
+    if (!this.registeredEventListeners.has(customEventName)) {
+      this.dropDisconnectedListeners(customEventName);
+    }
+
     this.registeredEventListeners.set(customEventName, {
       operation: 'connectEventListener',
       event: eventName,
@@ -303,9 +307,8 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     listener: (...args: any[]) => void
   ) => {
     const customEventName = `frameEvent_${eventName}_${target}`;
-    this.off(customEventName, listener);
 
-    if (this.listenerCount(customEventName)) {
+    if (!this.removeRegisteredListener(customEventName, listener)) {
       return;
     }
 
@@ -326,6 +329,10 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   addUICallback = (name: UICallbackName, listener: (...args: any[]) => void) => {
     const customEventName = `UICallback_${name}`;
 
+    if (!this.registeredUICallbacks.has(customEventName)) {
+      this.dropDisconnectedListeners(customEventName);
+    }
+
     this.registeredUICallbacks.set(customEventName, { operation: 'connectUICallback', name });
 
     if (this.connected) {
@@ -344,9 +351,8 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
   removeUICallback = (name: UICallbackName, listener: AnyFn) => {
     const customEventName = `UICallback_${name}`;
-    this.off(customEventName, listener);
 
-    if (this.listenerCount(customEventName)) {
+    if (!this.removeRegisteredListener(customEventName, listener)) {
       return;
     }
 
@@ -399,6 +405,10 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   };
 
   removeTileAction = (name: string) => {
+    if (!this.tileActionListeners[name]) {
+      return;
+    }
+
     this.off(`tileAction_${name}`, this.tileActionListeners[name]);
 
     delete this.tileActionListeners[name];
@@ -882,7 +892,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   }
 
   private addRegisteredListener(method: RegistrationMethod, eventName: string, listener: AnyFn) {
-    const current = this.rawListeners(eventName);
+    const current = this.listeners(eventName);
     const sameListener = current.includes(listener);
 
     if (current.length) {
@@ -898,6 +908,28 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     if (!sameListener) {
       this.on(eventName, listener);
     }
+  }
+
+  // Removing a different function before connecting disconnects the event but leaves its listeners.
+  // They must not come back when the event is connected again for a new listener.
+  private dropDisconnectedListeners(eventName: string) {
+    if (this.connected) {
+      this.removeAllListeners(eventName);
+    }
+  }
+
+  // Returns whether the event has to be disconnected in the frame.
+  private removeRegisteredListener(eventName: string, listener: AnyFn) {
+    const wasRegistered = this.listeners(eventName).includes(listener);
+
+    this.off(eventName, listener);
+
+    // Partners who remove a new inline function before connecting rely on it to disconnect the event.
+    if (!this.connected && !wasRegistered) {
+      return true;
+    }
+
+    return !this.listenerCount(eventName);
   }
 
   private reportRepeatedRegistration(registration: RepeatedRegistration) {

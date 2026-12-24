@@ -8,11 +8,14 @@ Historical list of changes in releases
   * a function added twice on purpose is now called once;
   * if two parts of your code add the same function and one removes it, it stops for both.
 * Fix the remaining listener not being called when one of two listeners is removed before the room connects.
+* Fix a new listener not being called after a different function was removed for the same event before the room connected.
 * Fix `removeTileAction` leaving the old listener behind, so a tile action added again was called more than once per click.
+* `removeTileAction` no longer throws when there is no tile action with that name.
 
 **Check your integration:**
 * Register once, outside `frameLoaded`, `connected` and `roomJoined`. These events can fire more than once: all of them after a reload, and `roomJoined` also after each breakout room move.
 * If you have to register inside one of them, use the same function every time. A new inline function is a different listener, so it adds one more call each time. If you need a new function, keep a reference to the old one and remove it before you add the new one.
+* Pass the same function to `removeUICallback` and `removeFrameEventListener` that you added. After the room connects, removing a different function does nothing, and the listener you added now also stays active after a reload.
 * A `leaveSession` callback now also stays active after a reload. The room does not leave by itself while the callback is registered, so the callback has to handle leaving every time.
 * Tile actions added for one role stay after the user joins again with another role. Remove them yourself if they should no longer be shown.
 
