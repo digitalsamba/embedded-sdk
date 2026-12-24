@@ -29,6 +29,7 @@ const createRoom = () => {
 
   const { DigitalSambaEmbedded } = require(path.resolve(__dirname, '../build/test/index.js'));
   const sdk = new DigitalSambaEmbedded({ url: `${ORIGIN}/room` });
+  const receive = (payload) => onMessage({ origin: ORIGIN, data: { DSPayload: payload } });
 
   return {
     sdk,
@@ -47,37 +48,19 @@ const createRoom = () => {
         tiles: tileActions.map((item) => `${item.operation}:${item.name}`),
       };
     },
-    confirm: () => onMessage({ origin: ORIGIN, data: { DSPayload: { type: 'connected' } } }),
+    confirm: () => receive({ type: 'connected' }),
     join: () =>
-      onMessage({
-        origin: ORIGIN,
-        data: {
-          DSPayload: {
-            type: 'roomJoined',
-            data: { users: {}, roomState: { media: {} }, permissionsMap: {}, features: {} },
-          },
-        },
+      receive({
+        type: 'roomJoined',
+        data: { users: {}, roomState: { media: {} }, permissionsMap: {}, features: {} },
       }),
-    leave: () =>
-      onMessage({
-        origin: ORIGIN,
-        data: { DSPayload: { type: 'UICallback', data: { name: 'leaveSession' } } },
-      }),
+    leave: () => receive({ type: 'UICallback', data: { name: 'leaveSession' } }),
     frameClick: () =>
-      onMessage({
-        origin: ORIGIN,
-        data: {
-          DSPayload: {
-            type: 'documentEvent',
-            data: { eventName: 'click', target: 'document', payload: '{}' },
-          },
-        },
+      receive({
+        type: 'documentEvent',
+        data: { eventName: 'click', target: 'document', payload: '{}' },
       }),
-    click: (name) =>
-      onMessage({
-        origin: ORIGIN,
-        data: { DSPayload: { type: 'tileAction', data: { name, source: {} } } },
-      }),
+    click: (name) => receive({ type: 'tileAction', data: { name, source: {} } }),
   };
 };
 

@@ -119,8 +119,6 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   // Emptied after `roomJoined`: a later repeat has another cause.
   private restoredEvents = new Set<string>();
 
-  private restoredTileActions = new Set<string>();
-
   private repeatedRegistrations = new Map<string, RepeatedRegistration>();
 
   // `connected` stays true during a reload, so this marks a loaded page that has not confirmed yet.
@@ -280,22 +278,20 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       this.dropDisconnectedListeners(customEventName);
     }
 
-    this.registeredEventListeners.set(customEventName, {
+    const registration: QueuedEventListener = {
       operation: 'connectEventListener',
       event: eventName,
       target,
-    });
+    };
+
+    this.registeredEventListeners.set(customEventName, registration);
 
     if (this.connected) {
       if (!this.listenerCount(customEventName)) {
         this.sendMessage({ type: 'connectEventListener', data: { eventName, target } });
       }
     } else {
-      this.queuedEventListeners.push({
-        operation: 'connectEventListener',
-        event: eventName,
-        target,
-      });
+      this.queuedEventListeners.push(registration);
     }
 
     this.addRegisteredListener('addFrameEventListener', customEventName, listener);
@@ -333,17 +329,16 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       this.dropDisconnectedListeners(customEventName);
     }
 
-    this.registeredUICallbacks.set(customEventName, { operation: 'connectUICallback', name });
+    const registration: QueuedUICallback = { operation: 'connectUICallback', name };
+
+    this.registeredUICallbacks.set(customEventName, registration);
 
     if (this.connected) {
       if (!this.listenerCount(customEventName)) {
         this.sendMessage({ type: 'connectUICallback', data: { name } });
       }
     } else {
-      this.queuedUICallbacks.push({
-        operation: 'connectUICallback',
-        name,
-      });
+      this.queuedUICallbacks.push(registration);
     }
 
     this.addRegisteredListener('addUICallback', customEventName, listener);
@@ -370,12 +365,14 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   };
 
   addTileAction = (name: string, properties: TileActionProperties, listener: AnyFn) => {
+    const customEventName = `tileAction_${name}`;
+
     if (this.tileActionListeners[name]) {
       // Adding it again with other properties is how a tile action gets updated.
       if (this.hasSameTileAction(name, properties)) {
         this.reportRepeatedRegistration({
           method: 'addTileAction',
-          afterReload: this.restoredTileActions.has(name),
+          afterReload: this.restoredEvents.has(customEventName),
         });
       }
 
@@ -399,9 +396,9 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       this.queuedTileActions.push(tileAction);
     }
 
-    this.registeredTileActions.set(name, tileAction);
+    this.registeredTileActions.set(customEventName, tileAction);
 
-    this.on(`tileAction_${name}`, this.tileActionListeners[name]);
+    this.on(customEventName, this.tileActionListeners[name]);
   };
 
   removeTileAction = (name: string) => {
@@ -409,11 +406,13 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       return;
     }
 
-    this.off(`tileAction_${name}`, this.tileActionListeners[name]);
+    const customEventName = `tileAction_${name}`;
+
+    this.off(customEventName, this.tileActionListeners[name]);
 
     delete this.tileActionListeners[name];
-    this.registeredTileActions.delete(name);
-    this.restoredTileActions.delete(name);
+    this.registeredTileActions.delete(customEventName);
+    this.restoredEvents.delete(customEventName);
 
     if (this.connected) {
       this.sendMessage({ type: 'removeTileAction', data: { name } });
@@ -648,7 +647,6 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
         this._emit('roomJoined', { type: 'roomJoined' });
 
         this.restoredEvents.clear();
-        this.restoredTileActions.clear();
         break;
       }
       case 'documentEvent': {
@@ -809,7 +807,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
       ? {
           eventListeners: this.getRestorable(this.registeredEventListeners),
           UICallbacks: this.getRestorable(this.registeredUICallbacks),
-          tileActions: this.getRestorable(this.registeredTileActions, 'tileAction_'),
+          tileActions: this.getRestorable(this.registeredTileActions),
         }
       : {
           eventListeners: [...this.queuedEventListeners],
@@ -871,15 +869,15 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   }
 
   private hasSameTileAction(name: string, properties: TileActionProperties) {
-    const registered = this.registeredTileActions.get(name)?.properties;
+    const registered = this.registeredTileActions.get(`tileAction_${name}`)?.properties;
 
     return TILE_ACTION_PROPERTIES.every((key) => registered?.[key] === properties?.[key]);
   }
 
   // Partners can also drop listeners with `off` or `removeAllListeners`, which the maps do not see.
-  private getRestorable<T>(registered: Map<string, T>, eventPrefix = '') {
+  private getRestorable<T>(registered: Map<string, T>) {
     return [...registered]
-      .filter(([key]) => this.listenerCount(`${eventPrefix}${key}`))
+      .filter(([eventName]) => this.listenerCount(eventName))
       .map(([, registration]) => registration);
   }
 
@@ -887,8 +885,8 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     this.restoredEvents = new Set([
       ...this.registeredEventListeners.keys(),
       ...this.registeredUICallbacks.keys(),
+      ...this.registeredTileActions.keys(),
     ]);
-    this.restoredTileActions = new Set(this.registeredTileActions.keys());
   }
 
   private addRegisteredListener(method: RegistrationMethod, eventName: string, listener: AnyFn) {
