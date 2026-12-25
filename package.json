@@ -34,6 +34,7 @@
     "eslint-config-prettier": "^8.6.0",
     "eslint-plugin-import": "^2.25.2",
     "husky": "^8.0.3",
+    "license-webpack-plugin": "^4.0.2",
     "lint-staged": "^13.1.0",
     "prettier": "2.8.1",
     "ts-loader": "^9.4.1",
