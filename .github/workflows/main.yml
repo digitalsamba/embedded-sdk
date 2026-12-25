@@ -41,6 +41,9 @@ jobs:
       - name: Install dependencies
         run: yarn
 
+      - name: Run tests
+        run: yarn test
+
       - name: Extract release notes from CHANGELOG.md
         run: |
           VERSION="$(node -p "require('./package.json').version")"

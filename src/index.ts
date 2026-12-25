@@ -9,6 +9,7 @@ import {
   PermissionTypes,
 } from './utils/vars';
 import { createWatchedProxy } from './utils/proxy';
+import { getSendableTileProperties, TILE_ACTION_PROPERTIES } from './utils/tileActions';
 import {
   AnyFn,
   BrandingOptionsConfig,
@@ -40,6 +41,8 @@ import {
   BroadcastOptions,
   SendMessageToCustomTileOptions,
   MobileScreenshareOptions,
+  RegistrationMethod,
+  RepeatedRegistration,
 } from './types';
 
 import {
@@ -85,6 +88,23 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   // How many queued items the last `connect` message carried, so items queued
   // after it can be sent once the frame confirms the connection.
   private sentQueueLengths = { eventListeners: 0, UICallbacks: 0, tileActions: 0 };
+
+  // The queues above are emptied on the first connection, so a reloaded frame
+  // gets what is registered now from these.
+  private registeredEventListeners = new Map<string, QueuedEventListener>();
+
+  private registeredUICallbacks = new Map<string, QueuedUICallback>();
+
+  private registeredTileActions = new Map<string, QueuedTileAction>();
+
+  // What the SDK restored after a reload, to report a registration repeated because of it.
+  // Emptied after `roomJoined`: a later repeat has another cause.
+  private restoredEvents = new Set<string>();
+
+  private repeatedRegistrations = new Map<string, RepeatedRegistration>();
+
+  // `connected` stays true during a reload, so this marks a loaded page that has not confirmed yet.
+  private awaitingConfirmation = false;
 
   constructor(
     options: Partial<InitOptions> = {},
@@ -171,6 +191,12 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   };
 
   load = (instanceProperties: InstanceProperties = {}) => {
+    // Partners often register again right after this call, before the frame loads.
+    // Reported as `afterReload`.
+    if (this.connected) {
+      this.rememberRestored();
+    }
+
     this.reportErrors = instanceProperties.reportErrors || false;
 
     this.setFrameSrc();
@@ -230,19 +256,27 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   ) => {
     const customEventName = `frameEvent_${eventName}_${target}`;
 
+    if (!this.registeredEventListeners.has(customEventName)) {
+      this.dropDisconnectedListeners(customEventName);
+    }
+
+    const registration: QueuedEventListener = {
+      operation: 'connectEventListener',
+      event: eventName,
+      target,
+    };
+
+    this.registeredEventListeners.set(customEventName, registration);
+
     if (this.connected) {
       if (!this.listenerCount(customEventName)) {
         this.sendMessage({ type: 'connectEventListener', data: { eventName, target } });
       }
     } else {
-      this.queuedEventListeners.push({
-        operation: 'connectEventListener',
-        event: eventName,
-        target,
-      });
+      this.queuedEventListeners.push(registration);
     }
 
-    this.on(customEventName, listener);
+    this.addRegisteredListener('addFrameEventListener', customEventName, listener);
   };
 
   removeFrameEventListener = (
@@ -251,12 +285,16 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     listener: (...args: any[]) => void
   ) => {
     const customEventName = `frameEvent_${eventName}_${target}`;
-    this.off(customEventName, listener);
+
+    if (!this.removeRegisteredListener(customEventName, listener)) {
+      return;
+    }
+
+    this.registeredEventListeners.delete(customEventName);
+    this.restoredEvents.delete(customEventName);
 
     if (this.connected) {
-      if (!this.listenerCount(customEventName)) {
-        this.sendMessage({ type: 'disconnectEventListener', data: { eventName, target } });
-      }
+      this.sendMessage({ type: 'disconnectEventListener', data: { eventName, target } });
     } else {
       this.queuedEventListeners.push({
         operation: 'disconnectEventListener',
@@ -269,28 +307,37 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   addUICallback = (name: UICallbackName, listener: (...args: any[]) => void) => {
     const customEventName = `UICallback_${name}`;
 
+    if (!this.registeredUICallbacks.has(customEventName)) {
+      this.dropDisconnectedListeners(customEventName);
+    }
+
+    const registration: QueuedUICallback = { operation: 'connectUICallback', name };
+
+    this.registeredUICallbacks.set(customEventName, registration);
+
     if (this.connected) {
       if (!this.listenerCount(customEventName)) {
         this.sendMessage({ type: 'connectUICallback', data: { name } });
       }
     } else {
-      this.queuedUICallbacks.push({
-        operation: 'connectUICallback',
-        name,
-      });
+      this.queuedUICallbacks.push(registration);
     }
 
-    this.on(customEventName, listener);
+    this.addRegisteredListener('addUICallback', customEventName, listener);
   };
 
   removeUICallback = (name: UICallbackName, listener: AnyFn) => {
     const customEventName = `UICallback_${name}`;
-    this.off(customEventName, listener);
+
+    if (!this.removeRegisteredListener(customEventName, listener)) {
+      return;
+    }
+
+    this.registeredUICallbacks.delete(customEventName);
+    this.restoredEvents.delete(customEventName);
 
     if (this.connected) {
-      if (!this.listenerCount(customEventName)) {
-        this.sendMessage({ type: 'disconnectUICallback', data: { name } });
-      }
+      this.sendMessage({ type: 'disconnectUICallback', data: { name } });
     } else {
       this.queuedUICallbacks.push({
         operation: 'disconnectUICallback',
@@ -300,31 +347,54 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   };
 
   addTileAction = (name: string, properties: TileActionProperties, listener: AnyFn) => {
+    const customEventName = `tileAction_${name}`;
+
     if (this.tileActionListeners[name]) {
+      // Adding it again with other properties is how a tile action gets updated.
+      if (this.hasSameTileAction(name, properties)) {
+        this.reportRepeatedRegistration({
+          method: 'addTileAction',
+          afterReload: this.restoredEvents.has(customEventName),
+        });
+      }
+
       this.removeTileAction(name);
     }
 
-    this.tileActionListeners[name] = listener;
+    const tileAction: QueuedTileAction = {
+      operation: 'addTileAction',
+      name,
+      properties: getSendableTileProperties(properties),
+    };
+
+    this.tileActionListeners[name] = (data) => listener(data);
 
     if (this.connected) {
-      this.sendMessage({ type: 'addTileAction', data: { name, properties } });
-    } else {
-      this.queuedTileActions.push({
-        operation: 'addTileAction',
-        name,
-        properties,
+      this.sendMessage({
+        type: 'addTileAction',
+        data: { name, properties: tileAction.properties },
       });
+    } else {
+      this.queuedTileActions.push(tileAction);
     }
 
-    this.on(`tileAction_${name}`, (data) => {
-      this.tileActionListeners[name](data);
-    });
+    this.registeredTileActions.set(customEventName, tileAction);
+
+    this.on(customEventName, this.tileActionListeners[name]);
   };
 
   removeTileAction = (name: string) => {
-    this.off(`tileAction_${name}`, this.tileActionListeners[name]);
+    if (!this.tileActionListeners[name]) {
+      return;
+    }
+
+    const customEventName = `tileAction_${name}`;
+
+    this.off(customEventName, this.tileActionListeners[name]);
 
     delete this.tileActionListeners[name];
+    this.registeredTileActions.delete(customEventName);
+    this.restoredEvents.delete(customEventName);
 
     if (this.connected) {
       this.sendMessage({ type: 'removeTileAction', data: { name } });
@@ -557,6 +627,8 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
         this.emitRoomStateUpdated();
 
         this._emit('roomJoined', { type: 'roomJoined' });
+
+        this.restoredEvents.clear();
         break;
       }
       case 'documentEvent': {
@@ -699,18 +771,33 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     this.allowedOrigin = allowedURL.origin;
 
     this.frame.onload = () => {
+      if (this.connected || this.awaitingConfirmation) {
+        this.rememberRestored();
+      }
+
+      this.awaitingConfirmation = true;
+
       this._emit('frameLoaded', { type: 'frameLoaded' });
       this.checkTarget();
     };
   };
 
   private async checkTarget() {
-    const payload: ConnectToFramePayload = {
-      ...this.roomSettings,
-      eventListeners: [...this.queuedEventListeners],
-      UICallbacks: [...this.queuedUICallbacks],
-      tileActions: [...this.queuedTileActions],
-    };
+    // Already connected means the frame loaded again (a reload inside it, or another `load()`):
+    // the new page starts empty, so it gets everything registered, not the emptied queues.
+    const registrations = this.connected
+      ? {
+          eventListeners: this.getRestorable(this.registeredEventListeners),
+          UICallbacks: this.getRestorable(this.registeredUICallbacks),
+          tileActions: this.getRestorable(this.registeredTileActions),
+        }
+      : {
+          eventListeners: [...this.queuedEventListeners],
+          UICallbacks: [...this.queuedUICallbacks],
+          tileActions: [...this.queuedTileActions],
+        };
+
+    const payload: ConnectToFramePayload = { ...this.roomSettings, ...registrations };
 
     // The queues are kept until the frame confirms the connection, so a repeated
     // `connect` (the frame loading again first) still carries everything.
@@ -730,6 +817,7 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
   private onConnected() {
     this.connected = true;
+    this.awaitingConfirmation = false;
     clearTimeout(this.confirmationTimeout);
 
     // Items queued after the `connect` message went out were not part of it
@@ -758,7 +846,90 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     });
 
     this.setTemplateParams(this.templateParams);
+
+    this.repeatedRegistrations.forEach(this.sendRepeatedRegistration);
   }
+
+  private hasSameTileAction(name: string, properties: TileActionProperties) {
+    const registered = this.registeredTileActions.get(`tileAction_${name}`)?.properties;
+
+    return TILE_ACTION_PROPERTIES.every((key) => registered?.[key] === properties?.[key]);
+  }
+
+  // Partners can also drop listeners with `off` or `removeAllListeners`, which the maps do not see.
+  private getRestorable<T>(registered: Map<string, T>) {
+    return [...registered]
+      .filter(([eventName]) => this.listenerCount(eventName))
+      .map(([, registration]) => registration);
+  }
+
+  private rememberRestored() {
+    this.restoredEvents = new Set([
+      ...this.registeredEventListeners.keys(),
+      ...this.registeredUICallbacks.keys(),
+      ...this.registeredTileActions.keys(),
+    ]);
+  }
+
+  private addRegisteredListener(method: RegistrationMethod, eventName: string, listener: AnyFn) {
+    const current = this.listeners(eventName);
+    const sameListener = current.includes(listener);
+
+    if (current.length) {
+      this.reportRepeatedRegistration({
+        method,
+        sameListener,
+        afterReload: this.restoredEvents.has(eventName),
+      });
+    }
+
+    // Like `addEventListener`: partners who register again on every load or join
+    // would otherwise get one more call each time.
+    if (!sameListener) {
+      this.on(eventName, listener);
+    }
+  }
+
+  // Removing a different function before connecting disconnects the event but leaves its listeners.
+  // They must not come back when the event is connected again for a new listener.
+  private dropDisconnectedListeners(eventName: string) {
+    if (this.connected) {
+      this.removeAllListeners(eventName);
+    }
+  }
+
+  // Returns whether the event has to be disconnected in the frame.
+  private removeRegisteredListener(eventName: string, listener: AnyFn) {
+    const wasRegistered = this.listeners(eventName).includes(listener);
+
+    this.off(eventName, listener);
+
+    // Partners who remove a new inline function before connecting rely on it to disconnect the event.
+    if (!this.connected && !wasRegistered) {
+      return true;
+    }
+
+    return !this.listenerCount(eventName);
+  }
+
+  private reportRepeatedRegistration(registration: RepeatedRegistration) {
+    const key = JSON.stringify(registration);
+
+    if (this.repeatedRegistrations.has(key)) {
+      return;
+    }
+
+    this.repeatedRegistrations.set(key, registration);
+
+    // Until the frame confirms, onConnected is the one to send it.
+    if (!this.awaitingConfirmation) {
+      this.sendRepeatedRegistration(registration);
+    }
+  }
+
+  private sendRepeatedRegistration = (registration: RepeatedRegistration) => {
+    this.sendMessage({ type: 'repeatedRegistration', data: registration });
+  };
 
   private sendMessage<G>(message: SendMessage<G>) {
     if (this.frame.contentWindow) {
