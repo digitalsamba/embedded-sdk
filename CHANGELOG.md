@@ -14,7 +14,7 @@ Historical list of changes in releases
 
 **Check your integration:**
 * Register once, outside `frameLoaded`, `connected` and `roomJoined`. These events can fire more than once: all of them after a reload, and `roomJoined` also after each breakout room move.
-* Custom tiles are the exception: `addCustomTile` still does nothing before `connected`, so add them there or later. Adding a tile again after a reload is safe if its `name` stays the same.
+* Custom tiles are the exception: `addCustomTile` still does nothing before `connected`, so add them there or later. Adding a tile again after a reload does not create a second one if its `name` stays the same. With the same `html`, the tile's page does not load again either: if that page tells yours when it is ready, listen for that message all the time, not only after you call `addCustomTile`.
 * If you have to register inside one of them, use the same function every time. A new inline function is a different listener, so it adds one more call each time. If you need a new function, keep a reference to the old one and remove it before you add the new one.
 * Pass the same function to `removeUICallback` and `removeFrameEventListener` that you added. After the room connects, removing a different function does nothing, and the listener you added now also stays active after a reload.
 * A `leaveSession` callback now also stays active after a reload. The room does not leave by itself while the callback is registered, so the callback has to handle leaving every time.
