@@ -7,7 +7,7 @@ const noop = () => {};
 
 const createRoom = () => {
   const posted = [];
-  let onMessage;
+  const messageHandlers = [];
   const frame = {
     style: {},
     allow: 'camera',
@@ -21,7 +21,7 @@ const createRoom = () => {
     isSecureContext: true,
     location: { href: 'https://partner.example/' },
     addEventListener: (type, handler) => {
-      onMessage = handler;
+      messageHandlers.push(handler);
     },
     setTimeout: () => 0,
   };
@@ -29,7 +29,10 @@ const createRoom = () => {
 
   const { DigitalSambaEmbedded } = require(path.resolve(__dirname, '../build/test/index.js'));
   const sdk = new DigitalSambaEmbedded({ url: `${ORIGIN}/room` });
-  const receive = (payload) => onMessage({ origin: ORIGIN, data: { DSPayload: payload } });
+  const receive = (payload) =>
+    messageHandlers.forEach((onMessage) =>
+      onMessage({ origin: ORIGIN, data: { DSPayload: payload } })
+    );
 
   return {
     sdk,
@@ -661,4 +664,180 @@ test('should call only the new listener when another function was removed before
   leave();
   frameClick();
   assert.deepStrictEqual(calls, ['new callback', 'new listener']);
+});
+
+const customTiles = (posted) =>
+  posted.filter((message) => message.type === 'addCustomTile').map((message) => message.data);
+
+test('should restore a custom tile right after connecting to the reloaded frame', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  load();
+  confirm();
+  sdk.addCustomTile({ name: 'notes', html: '<p>Notes</p>' });
+  load();
+
+  assert.deepStrictEqual(
+    posted.map((message) => message.type),
+    ['connect', 'addCustomTile']
+  );
+  assert.deepStrictEqual(customTiles(posted), [
+    { name: 'notes', html: '<p>Notes</p>', position: 'first' },
+  ]);
+});
+
+test('should restore custom tiles added while the frame reloads', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  load();
+  confirm();
+  sdk.load();
+  sdk.addCustomTile({ name: 'before-load', html: '' });
+  load();
+  sdk.addCustomTile({ name: 'before-connected', html: '' });
+  confirm();
+  load();
+
+  assert.deepStrictEqual(
+    customTiles(posted).map((tile) => tile.name),
+    ['before-load', 'before-connected']
+  );
+});
+
+test('should not restore a removed custom tile when the frame reloads', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  load();
+  confirm();
+  sdk.addCustomTile({ name: 'before-reload', html: '' });
+  sdk.addCustomTile({ name: 'during-reload', html: '' });
+  sdk.addCustomTile({ name: 5, html: '' });
+  sdk.removeCustomTile('before-reload');
+  // The room treats 5 and '5' as one tile.
+  sdk.removeCustomTile('5');
+  load();
+  sdk.removeCustomTile('during-reload');
+  confirm();
+
+  assert.deepStrictEqual(
+    posted.slice(1).map((message) => `${message.type}:${message.data.name}`),
+    ['addCustomTile:during-reload', 'removeCustomTile:during-reload']
+  );
+});
+
+test('should still ignore a custom tile added before the room connects', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  sdk.addCustomTile({ name: 'before-load', html: '' });
+  load();
+  sdk.addCustomTile({ name: 'before-connected', html: '' });
+  confirm();
+  assert.deepStrictEqual(customTiles(posted), []);
+  load();
+  confirm();
+
+  assert.deepStrictEqual(customTiles(posted), []);
+});
+
+test('should connect after a custom tile that cannot be cloned was refused', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+  let connections = 0;
+  posted.push = (message) => Array.prototype.push.call(posted, structuredClone(message));
+
+  sdk.on('connected', () => {
+    connections += 1;
+  });
+  load();
+  confirm();
+  assert.throws(() => sdk.addCustomTile({ name: 'notes', html: '', onClick: noop }), {
+    name: 'DataCloneError',
+  });
+  load();
+  confirm();
+
+  assert.strictEqual(connections, 2);
+  assert.deepStrictEqual(customTiles(posted), []);
+});
+
+test('should send a custom tile added on connected after the restored one', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+  let token = 0;
+
+  sdk.on('connected', () => {
+    token += 1;
+    sdk.addCustomTile({ name: 'notes', html: `token ${token}` });
+  });
+  load();
+  confirm();
+  load();
+  confirm();
+
+  assert.deepStrictEqual(
+    customTiles(posted).map((tile) => tile.html),
+    ['token 1', 'token 2']
+  );
+});
+
+test('should restore custom tiles with the latest content in the order the room shows them', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  load();
+  confirm();
+  sdk.addCustomTile({ name: 'moved', html: 'old', position: 'first' });
+  sdk.addCustomTile({ name: 'updated', html: 'old', position: 'last' });
+  sdk.addCustomTile({ name: 'other', html: 'old', position: 'last' });
+  sdk.addCustomTile({ name: 'updated', html: 'new', position: 'last' });
+  sdk.addCustomTile({ name: 'moved', html: 'new', position: 'last' });
+  load();
+  confirm();
+
+  assert.deepStrictEqual(customTiles(posted), [
+    { name: 'updated', html: 'new', position: 'last' },
+    { name: 'other', html: 'old', position: 'last' },
+    { name: 'moved', html: 'new', position: 'last' },
+  ]);
+});
+
+test('should not add custom tiles of an earlier instance to the page a new one loaded', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  load();
+  confirm();
+  sdk.addCustomTile({ name: 'notes', html: '' });
+  const next = new sdk.constructor({ url: `${ORIGIN}/room`, frame: sdk.frame });
+  load();
+  confirm();
+
+  assert.strictEqual(next.connected, true);
+  assert.deepStrictEqual(customTiles(posted), []);
+});
+
+test('should not add custom tiles of an earlier instance when the frame was blank in between', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  load();
+  confirm();
+  sdk.addCustomTile({ name: 'notes', html: '' });
+  const next = sdk.constructor.createControl({ url: `${ORIGIN}/room`, frame: sdk.frame });
+  // `createControl` empties the frame, which still calls the earlier instance.
+  load();
+  next.load();
+  load();
+  confirm();
+
+  assert.strictEqual(next.connected, true);
+  assert.deepStrictEqual(customTiles(posted), []);
+});
+
+test('should restore custom tiles once when the page confirms twice', () => {
+  const { sdk, load, confirm, posted } = createRoom();
+
+  load();
+  confirm();
+  sdk.addCustomTile({ name: 'notes', html: '' });
+  load();
+  confirm();
+  confirm();
+
+  assert.strictEqual(customTiles(posted).length, 1);
 });

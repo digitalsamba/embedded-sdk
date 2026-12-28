@@ -97,6 +97,8 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
 
   private registeredTileActions = new Map<string, QueuedTileAction>();
 
+  private customTiles: Record<string, AddCustomTileOptions> = {};
+
   // What the SDK restored after a reload, to report a registration repeated because of it.
   // Emptied after `roomJoined`: a later repeat has another cause.
   private restoredEvents = new Set<string>();
@@ -407,16 +409,25 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
   };
 
   addCustomTile = (options: AddCustomTileOptions) => {
-    this.sendMessage({
-      type: 'addCustomTile',
-      data: {
-        ...options,
-        position: options?.position ?? 'first',
-      },
-    });
+    const tile = { ...options, position: options?.position ?? 'first' };
+
+    this.sendMessage({ type: 'addCustomTile', data: tile });
+
+    if (!this.connected) {
+      return;
+    }
+
+    // The room moves a tile to the end when its position changes, so the order has to follow.
+    if (this.customTiles[tile.name]?.position !== tile.position) {
+      delete this.customTiles[tile.name];
+    }
+
+    this.customTiles[tile.name] = tile;
   };
 
   removeCustomTile = (name: string) => {
+    delete this.customTiles[name];
+
     this.sendMessage({
       type: 'removeCustomTile',
       data: { name },
@@ -813,6 +824,12 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     this.confirmationTimeout = window.setTimeout(() => {
       this.logError(UNKNOWN_TARGET);
     }, CONNECT_TIMEOUT);
+
+    // Not in onConnected: `connected` reaches every instance on the page, also one that no longer
+    // owns the frame.
+    Object.values(this.customTiles).forEach((tile) => {
+      this.sendMessage({ type: 'addCustomTile', data: tile });
+    });
   }
 
   private onConnected() {
