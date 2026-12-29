@@ -828,7 +828,12 @@ export class DigitalSambaEmbedded extends EventEmitter implements EmbeddedInstan
     // Not in onConnected: `connected` reaches every instance on the page, also one that no longer
     // owns the frame.
     Object.values(this.customTiles).forEach((tile) => {
-      this.sendMessage({ type: 'addCustomTile', data: tile });
+      try {
+        this.sendMessage({ type: 'addCustomTile', data: tile });
+      } catch (error) {
+        // Not logError: with `reportErrors` it throws, and the tiles after this one would be lost.
+        console.error(error);
+      }
     });
   }
 

@@ -759,6 +759,30 @@ test('should connect after a custom tile that cannot be cloned was refused', () 
   assert.deepStrictEqual(customTiles(posted), []);
 });
 
+test('should restore the other custom tiles when one can no longer be cloned', (t) => {
+  const { sdk, load, confirm, posted } = createRoom();
+  const consoleError = t.mock.method(console, 'error', noop);
+  const extra = {};
+  posted.push = (message) => Array.prototype.push.call(posted, structuredClone(message));
+
+  load();
+  confirm();
+  sdk.addCustomTile({ name: 'before', html: '' });
+  sdk.addCustomTile({ name: 'broken', html: '', extra });
+  sdk.addCustomTile({ name: 'after', html: '' });
+  extra.onClick = noop;
+  load();
+
+  assert.deepStrictEqual(
+    customTiles(posted).map((tile) => tile.name),
+    ['before', 'after']
+  );
+  assert.deepStrictEqual(
+    consoleError.mock.calls.map((call) => call.arguments[0].name),
+    ['DataCloneError']
+  );
+});
+
 test('should send a custom tile added on connected after the restored one', () => {
   const { sdk, load, confirm, posted } = createRoom();
   let token = 0;
