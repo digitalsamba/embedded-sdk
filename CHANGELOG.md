@@ -3,7 +3,7 @@
 Historical list of changes in releases
 
 ## [Unreleased]
-* Restore frame event listeners, UI callbacks and tile actions when the room reloads inside your page or `load()` is called again. Anything you removed stays removed. Custom tiles are not restored yet, so add them again after a reload.
+* Restore frame event listeners, UI callbacks, tile actions and custom tiles when the room reloads inside your page or `load()` is called again. Anything you removed stays removed. Data sent with `sendMessageToCustomTile` is not sent again, so send it again when the tile's page has loaded.
 * `addUICallback` and `addFrameEventListener` now work like the browser's `addEventListener`: the same function added again for the same event is stored and called once, and one remove call removes it. This has two side effects:
   * a function added twice on purpose is now called once;
   * if two parts of your code add the same function and one removes it, it stops for both.
@@ -14,10 +14,13 @@ Historical list of changes in releases
 
 **Check your integration:**
 * Register once, outside `frameLoaded`, `connected` and `roomJoined`. These events can fire more than once: all of them after a reload, and `roomJoined` also after each breakout room move.
+* Custom tiles are the exception: `addCustomTile` still does nothing before `connected`, so add them there or later. Adding a tile again after a reload does not create a second one if its `name` stays the same. With the same `html`, the tile's page does not load again either: if that page tells yours when it is ready, listen for that message all the time, not only after you call `addCustomTile`.
 * If you have to register inside one of them, use the same function every time. A new inline function is a different listener, so it adds one more call each time. If you need a new function, keep a reference to the old one and remove it before you add the new one.
 * Pass the same function to `removeUICallback` and `removeFrameEventListener` that you added. After the room connects, removing a different function does nothing, and the listener you added now also stays active after a reload.
 * A `leaveSession` callback now also stays active after a reload. The room does not leave by itself while the callback is registered, so the callback has to handle leaving every time.
-* Tile actions added for one role stay after the user joins again with another role. Remove them yourself if they should no longer be shown.
+* Tile actions and custom tiles stay after the user joins again with another role, or after `load()` opens another room. Remove them yourself if they should no longer be shown.
+* If you counted on a reload to clear custom tiles, call `removeCustomTile`.
+* Use the same `name` every time you add the same custom tile. With a new name each time, for example one with a timestamp, the old tile now stays next to the new one.
 
 ## [v0.0.60] - 2026-12-14
 * Fix commands and registrations dropped when sent from early `connected` listeners ([#e620c2e4](https://github.com/digitalsamba/embedded-sdk/commit/e620c2e42fa172d3e77af1e680a4562d0db52037)).
